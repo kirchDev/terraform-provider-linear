@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/float64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
@@ -11,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // Optional + Computed is this provider's answer to "Linear defaults this one
@@ -124,17 +126,74 @@ func (semanticallyEqualJSON) PlanModifyString(ctx context.Context, req planmodif
 		return
 	}
 
-	// The attribute's own comparison, rather than a second implementation of it:
-	// this has to agree with what the framework does after the apply, or the
-	// plan and the consistency check disagree about the same two documents.
-	equal, diags := jsontypes.NewNormalizedValue(req.StateValue.ValueString()).
-		StringSemanticEquals(ctx, jsontypes.NewNormalizedValue(req.PlanValue.ValueString()))
-	if diags.HasError() || !equal {
-		// A document that cannot be parsed is left alone rather than reported:
-		// the custom type already validates the configuration's JSON with a
-		// message of its own, and the plan is not the place to fail over
-		// something the provider itself wrote to state.
+	if !sameDocument(ctx, req.StateValue, req.PlanValue) {
 		return
+	}
+
+	resp.PlanValue = req.StateValue
+}
+
+// sameDocument reports whether two documents differ in formatting at most.
+//
+// It is the attribute's own comparison, rather than a second implementation of
+// it: this has to agree with what the framework does after the apply, or the
+// plan and the consistency check disagree about the same two documents.
+//
+// A document that cannot be parsed counts as different rather than being
+// reported: the custom type already validates the configuration's JSON with a
+// message of its own, and the plan is not the place to fail over something the
+// provider itself wrote to state.
+func sameDocument(ctx context.Context, a, b types.String) bool {
+	equal, diags := jsontypes.NewNormalizedValue(a.ValueString()).
+		StringSemanticEquals(ctx, jsontypes.NewNormalizedValue(b.ValueString()))
+	return equal && !diags.HasError()
+}
+
+// keepUnlessJSONChanges returns the plan modifiers of a read-only string Linear
+// derives from JSON attributes of the same resource. Unknown is the honest plan
+// for it once one of them changes, and only then.
+//
+// keepJSON cannot cover it from the other side. The framework marks Computed
+// attributes unknown before any modifier runs, as soon as the configuration's
+// bytes differ from state's: by the time keepJSON restores the document, the
+// attribute beside it is unknown already, and that alone plans an update — on
+// every plan, because the apply leaves Linear's bytes in state as it found them.
+func keepUnlessJSONChanges(sources ...path.Path) []planmodifier.String {
+	return []planmodifier.String{unlessJSONChanges{sources: sources}}
+}
+
+type unlessJSONChanges struct{ sources []path.Path }
+
+func (unlessJSONChanges) Description(_ context.Context) string {
+	return "Keeps the value in state unless a JSON attribute it is derived from changes in more than formatting."
+}
+
+func (m unlessJSONChanges) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m unlessJSONChanges) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || !req.PlanValue.IsUnknown() {
+		return
+	}
+
+	for _, source := range m.sources {
+		// Configuration, not plan: what the plan holds for a source depends on
+		// whether that attribute's own modifiers have run yet.
+		var configured, prior jsontypes.Normalized
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, source, &configured)...)
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, source, &prior)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+
+		// Left out of the configuration means keep what is live, see keepJSON.
+		if configured.IsNull() {
+			continue
+		}
+		if configured.IsUnknown() || prior.IsNull() || !sameDocument(ctx, prior.StringValue, configured.StringValue) {
+			return
+		}
 	}
 
 	resp.PlanValue = req.StateValue
