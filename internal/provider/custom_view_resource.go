@@ -138,11 +138,15 @@ func (m *customViewModel) input(_ context.Context, forUpdate bool) map[string]an
 func customViewSchema() schema.Schema {
 	// Exactly one filter may be set: which one decides the view's modelName, and
 	// Linear rejects a view that mixes them.
-	filterPaths := []path.Expression{
-		path.MatchRoot("filter_json"),
-		path.MatchRoot("project_filter_json"),
-		path.MatchRoot("initiative_filter_json"),
-		path.MatchRoot("feed_item_filter_json"),
+	filterPaths := []path.Path{
+		path.Root("filter_json"),
+		path.Root("project_filter_json"),
+		path.Root("initiative_filter_json"),
+		path.Root("feed_item_filter_json"),
+	}
+	filterExpressions := make([]path.Expression, 0, len(filterPaths))
+	for _, p := range filterPaths {
+		filterExpressions = append(filterExpressions, p.Expression())
 	}
 	filterAttr := func(desc string) schema.Attribute {
 		return schema.StringAttribute{
@@ -151,7 +155,7 @@ func customViewSchema() schema.Schema {
 			Computed:            true,
 			CustomType:          jsontypes.NormalizedType{},
 			Validators: []validator.String{
-				stringvalidator.ConflictsWith(filterPaths...),
+				stringvalidator.ConflictsWith(filterExpressions...),
 			},
 			PlanModifiers: keepJSON(),
 		}
@@ -214,7 +218,8 @@ func customViewSchema() schema.Schema {
 			"model_name": schema.StringAttribute{
 				MarkdownDescription: "What the view lists, derived by Linear from whichever filter is set — " +
 					"`Issue`, `Project`, `Initiative` or `FeedItem`.",
-				Computed: true,
+				Computed:      true,
+				PlanModifiers: keepUnlessJSONChanges(filterPaths...),
 			},
 			"team_id": schema.StringAttribute{
 				MarkdownDescription: "UUID of the team the view is scoped to. Leave unset for a workspace-wide view.",

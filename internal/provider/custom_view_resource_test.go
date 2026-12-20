@@ -1,12 +1,15 @@
 package provider
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 // The view round-trip is the test that matters most in this provider. Linear
@@ -166,5 +169,126 @@ resource "linear_custom_view" "test" {
 
 	if got := mock.count("customView"); got != 0 {
 		t.Errorf("mock still holds %d views after destroy, want 0", got)
+	}
+}
+
+// Linear keeps a filter's keys in an order of its own, and jsonencode sorts
+// them. An import puts Linear's bytes into state, so the configuration differs
+// from state in formatting alone — and the plan has to be empty. model_name is
+// what used to break it: keepJSON kept the filter, but the framework had already
+// marked the read-only attribute beside it unknown, which planned an update that
+// no apply could ever settle.
+//
+// Seeded and imported rather than created: a create leaves the configuration's
+// own bytes in state, and then there is no difference to survive.
+func TestAccCustomView_importedFilterInAnotherKeyOrder(t *testing.T) {
+	mock := newLinearMock()
+	srv := mock.server(t)
+	seedCustomView(mock)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			importCustomView(srv.URL),
+			{
+				Config: providerConfig(srv.URL) + importedView("In Review", importedFilter),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+			{
+				// Another attribute changing is no reason for it to move either.
+				Config: providerConfig(srv.URL) + importedView("Waiting on review", importedFilter),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("linear_custom_view.test", plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue("linear_custom_view.test",
+							tfjsonpath.New("model_name"), knownvalue.StringExact("Issue")),
+					},
+				},
+			},
+		},
+	})
+
+	if got := len(mock.updateInputs("customView")); got != 1 {
+		t.Errorf("want one update, the rename — got %d", got)
+	}
+}
+
+// The other half: Linear derives model_name from the filter, so once the filter
+// really changes the value is Linear's to give, and the plan must not promise
+// the old one.
+func TestAccCustomView_changedFilterRecomputesModelName(t *testing.T) {
+	for name, filter := range map[string]string{
+		"another value": `filter_json = jsonencode({
+    labels = { some = { name = { eq = "infra" } } }
+    state  = { type = { eq = "started" } }
+  })`,
+		"another filter attribute": `project_filter_json = jsonencode({ name = { eq = "Infra" } })`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := newLinearMock()
+			srv := mock.server(t)
+			seedCustomView(mock)
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: protoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					importCustomView(srv.URL),
+					{
+						Config: providerConfig(srv.URL) + importedView("In Review", filter),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction("linear_custom_view.test", plancheck.ResourceActionUpdate),
+								plancheck.ExpectUnknownValue("linear_custom_view.test", tfjsonpath.New("model_name")),
+							},
+						},
+					},
+				},
+			})
+		})
+	}
+}
+
+const customViewID = "00000000-0000-4000-8000-0000000000aa"
+
+// importedFilter is the document seedCustomView stores, as a configuration
+// writes it.
+const importedFilter = `filter_json = jsonencode({
+    labels = { some = { name = { eq = "ai" } } }
+    state  = { type = { eq = "started" } }
+  })`
+
+func importedView(name, filter string) string {
+	return fmt.Sprintf(`
+resource "linear_custom_view" "test" {
+  name   = %q
+  shared = true
+
+  %s
+}
+`, name, filter)
+}
+
+// seedCustomView stores a view the way Linear holds one. The filter is raw
+// bytes: a map would come back sorted, which is the order jsonencode writes too.
+func seedCustomView(mock *linearMock) {
+	mock.seed("customView", customViewID, map[string]any{
+		"name":       "In Review",
+		"shared":     true,
+		"modelName":  "Issue",
+		"filterData": json.RawMessage(`{"state":{"type":{"eq":"started"}},"labels":{"some":{"name":{"eq":"ai"}}}}`),
+	})
+}
+
+func importCustomView(endpoint string) resource.TestStep {
+	return resource.TestStep{
+		Config:             providerConfig(endpoint) + importedView("In Review", importedFilter),
+		ResourceName:       "linear_custom_view.test",
+		ImportState:        true,
+		ImportStateId:      customViewID,
+		ImportStatePersist: true,
 	}
 }
