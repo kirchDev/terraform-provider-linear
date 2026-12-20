@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/kirchDev/terraform-provider-linear/compare/v0.4.0...v0.4.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* keep model_name of a custom view while its filter is unchanged ([#78](https://github.com/kirchDev/terraform-provider-linear/issues/78)) ([34666c1](https://github.com/kirchDev/terraform-provider-linear/commit/34666c1a2e7e35c7e49b47fb730a270733e3d6f3))
+
 ## [0.4.0](https://github.com/kirchDev/terraform-provider-linear/compare/v0.3.1...v0.4.0) (2026-10-24)
 
 
