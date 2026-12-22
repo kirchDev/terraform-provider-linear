@@ -34,7 +34,7 @@ The repo name format `NAMESPACE/terraform-provider-NAME` is **mandatory** for th
 
 Two layers coexist:
 
-- **Node meta layer** (from the `scaffold` template): pnpm + oxlint + oxfmt + husky + commitlint + release-please + CI/CodeQL/Dependabot + issue/PR templates. Gates config/docs (JSON/YAML/MD).
+- **Node meta layer** (from the `scaffold` template): pnpm + oxlint + oxfmt + husky + commitlint + bumpthis + CI/CodeQL/Dependabot + issue/PR templates. Gates config/docs (JSON/YAML/MD).
 - **Go provider**: `internal/client/` (the GraphQL client) and `internal/provider/` (resources, data sources, the shared CRUD machinery).
 
 ### How a resource file is put together
@@ -82,7 +82,7 @@ Go (via `GNUmakefile`; needs **Go ≥ 1.27** — `go.mod` sets `go 1.27.0`; `gol
 Node meta layer: `pnpm install` (wires husky hooks), `pnpm check` / `pnpm check:fix`. CI (`.github/workflows/ci.yml`) runs a **Go job** (build·vet·gofmt·golangci-lint·test + `TF_ACC` mock acceptance tests, OpenTofu installed) and a **Lint job** (oxlint + oxfmt).
 
 > [!NOTE]
-> Generated files are excluded from oxfmt via `.prettierignore` (`docs/` from tfplugindocs, `CHANGELOG.md` from release-please). Don't reformat them — the next generation undoes it.
+> Generated files are excluded from oxfmt via `.prettierignore` (`docs/` from tfplugindocs, `CHANGELOG.md` from bumpthis). Don't reformat them — the next generation undoes it.
 
 ### Manual smoke test (loads the binary in OpenTofu)
 
@@ -110,8 +110,8 @@ TF_CLI_CONFIG_FILE=/tmp/linear.tfrc tofu -chdir=path/to/example validate
 
 ## Release & publishing
 
-- **release-please** (`.github/workflows/release.yml`, `release-type: go`) owns versioning + CHANGELOG + the tag + GitHub release. It runs on `main` with a **GitHub App token** minted from a Bitwarden-stored PEM — the **kirchDev-ci** mirror, not the `TitusKirch-ci` id the scaffold ships.
-- When it cuts a release (`release_created == 'true'`), a second job in the **same workflow** runs **goreleaser**: builds the cross-platform archives, **GPG-signs** the checksums (key + passphrase from Bitwarden SM) and **appends** them to the release (`release.mode: append`).
+- **bumpthis** (`.github/workflows/release.yml`, `release-type: go`) owns versioning + CHANGELOG + the tag + GitHub release. It runs on `main` with a **GitHub App token** minted from a Bitwarden-stored PEM — the **kirchDev-ci** mirror, not the `TitusKirch-ci` id the scaffold ships.
+- When it cuts a release (`release_created == 'true'`), a second job in the **same workflow** runs **goreleaser**: builds the cross-platform archives, **GPG-signs** the checksums (key + passphrase from the `release` environment) and **appends** them to the release (`release.mode: append`).
 - The registry consumes the per-platform zips + `SHA256SUMS` + detached `.sig` + `manifest.json` (protocol `6.0`, from `terraform-registry-manifest.json`).
 - The GPG key in `KEYS` is the **same** key the sibling providers use — already registered, nothing to rotate.
 
