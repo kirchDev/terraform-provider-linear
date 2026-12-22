@@ -110,7 +110,7 @@ TF_CLI_CONFIG_FILE=/tmp/linear.tfrc tofu -chdir=path/to/example validate
 
 ## Release & publishing
 
-- **bumpthis** (`.github/workflows/release.yml`, `release-type: go`) owns versioning + CHANGELOG + the tag + GitHub release. It runs on `main` with a **GitHub App token** minted from a Bitwarden-stored PEM — the **kirchDev-ci** mirror, not the `TitusKirch-ci` id the scaffold ships.
+- **bumpthis** (`.github/workflows/release.yml`, `release-type: go`) owns versioning + CHANGELOG + the tag + GitHub release. It runs on `main` with a **GitHub App token**, minted from `RELEASE_APP_PRIVATE_KEY` in the `release` environment.
 - When it cuts a release (`release_created == 'true'`), a second job in the **same workflow** runs **goreleaser**: builds the cross-platform archives, **GPG-signs** the checksums (key + passphrase from the `release` environment) and **appends** them to the release (`release.mode: append`).
 - The registry consumes the per-platform zips + `SHA256SUMS` + detached `.sig` + `manifest.json` (protocol `6.0`, from `terraform-registry-manifest.json`).
 - The GPG key in `KEYS` is the **same** key the sibling providers use — already registered, nothing to rotate.
