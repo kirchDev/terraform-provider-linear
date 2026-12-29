@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -59,6 +58,7 @@ type issueLabelAttributes struct {
 	Description *string `json:"description"`
 	IsGroup     bool    `json:"isGroup"`
 	GroupType   *string `json:"groupType"`
+	RetiredBy   *ref    `json:"retiredBy"`
 	Parent      *ref    `json:"parent"`
 	Team        *ref    `json:"team"`
 }
@@ -73,6 +73,7 @@ type issueLabelModel struct {
 	Description types.String `tfsdk:"description"`
 	IsGroup     types.Bool   `tfsdk:"is_group"`
 	GroupType   types.String `tfsdk:"group_type"`
+	RetiredAt   types.String `tfsdk:"retired_at"`
 	ParentID    types.String `tfsdk:"parent_id"`
 }
 
@@ -102,9 +103,9 @@ func (m *issueLabelModel) input(_ context.Context, forUpdate bool) map[string]an
 	putString(in, "description", m.Description, false)
 	putString(in, "groupType", m.GroupType, false)
 	putRef(in, "parentId", m.ParentID)
-	// isGroup and teamId only exist on the create input.
+	putBool(in, "isGroup", m.IsGroup, false)
+	putRetirement(in, m.RetiredAt)
 	if !forUpdate {
-		putBool(in, "isGroup", m.IsGroup, false)
 		putString(in, "teamId", m.TeamID, false)
 	}
 	return in
@@ -138,23 +139,6 @@ func issueLabelSchema(teamScoped bool) schema.Schema {
 			Computed:            true,
 			PlanModifiers:       keepString(),
 		},
-		"is_group": schema.BoolAttribute{
-			MarkdownDescription: "Whether the label is a group — a container other labels nest under, which cannot " +
-				"be applied to an issue itself. Changing this replaces the label.",
-			Optional:      true,
-			Computed:      true,
-			Default:       booldefault.StaticBool(false),
-			PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()},
-		},
-		"group_type": schema.StringAttribute{
-			MarkdownDescription: "Selection mode of a label group: `singleSelect` admits one of its labels per " +
-				"issue, `multiSelect` any number of them. Only meaningful with `is_group = true`; null for a " +
-				"regular label. Linear treats a group without a type as `singleSelect`. Changes in place.",
-			Optional:      true,
-			Computed:      true,
-			PlanModifiers: keepString(),
-			Validators:    []validator.String{stringvalidator.OneOf("singleSelect", "multiSelect")},
-		},
 		"parent_id": schema.StringAttribute{
 			MarkdownDescription: "UUID of the parent label group this label nests under." + clearWithEmptyString,
 			Optional:            true,
@@ -163,6 +147,7 @@ func issueLabelSchema(teamScoped bool) schema.Schema {
 		},
 	}
 
+	addLabelSettings(attrs)
 	if teamScoped {
 		attrs["team_id"] = schema.StringAttribute{
 			MarkdownDescription: "UUID of the team the label belongs to. Changing it replaces the label — " +
@@ -189,5 +174,49 @@ func issueLabelSchema(teamScoped bool) schema.Schema {
 			"For a label scoped to a single team, use `linear_team_label`. The scope is fixed at creation — " +
 			"Linear has no mutation that moves a label between workspace and team scope.",
 		Attributes: attrs,
+	}
+}
+
+// Issue, project and initiative labels have identical grouping and retirement
+// semantics. Changing grouping in place preserves the label ID and references.
+func addLabelSettings(attrs map[string]schema.Attribute) {
+	attrs["is_group"] = schema.BoolAttribute{
+		MarkdownDescription: "Whether this is a label group. Only unused labels without a parent or children can change this in place.",
+		Optional:            true, Computed: true, PlanModifiers: keepBool(),
+	}
+	attrs["group_type"] = schema.StringAttribute{
+		MarkdownDescription: "Group selection mode. `singleSelect` permits one child and `multiSelect` permits several. Omit for a regular label.",
+		Optional:            true, Computed: true, PlanModifiers: keepString(groupTypeOnConversion{}),
+		Validators: []validator.String{stringvalidator.OneOf("singleSelect", "multiSelect")},
+	}
+	attrs["retired_at"] = schema.StringAttribute{
+		MarkdownDescription: "**Write-only** RFC 3339 retirement timestamp. Set `\"\"` to restore the label. " +
+			"Retiring or restoring a group also affects its children. Restore a group before its children. " +
+			"Linear does not return this timestamp. Import cannot recover it and removing the argument stops managing it.",
+		Optional: true, Validators: []validator.String{dateTimeValidator{allowRestore: true}},
+	}
+}
+
+// A regular label has no group type. Linear supplies a default when it
+// becomes a group and clears the value on conversion back to a label.
+type groupTypeOnConversion struct{}
+
+func (groupTypeOnConversion) Description(context.Context) string {
+	return "Recompute group type when the label changes between a group and a regular label."
+}
+
+func (m groupTypeOnConversion) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (groupTypeOnConversion) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || !req.ConfigValue.IsNull() {
+		return
+	}
+	var before, after types.Bool
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("is_group"), &before)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("is_group"), &after)...)
+	if !after.IsNull() && !after.Equal(before) {
+		resp.PlanValue = types.StringUnknown()
 	}
 }

@@ -73,11 +73,8 @@ resource "linear_workspace_label" "test" {
 	})
 }
 
-// A group's selection mode is the one group setting Linear lets change after
-// create: isGroup is create-only, groupType is on both inputs. So a switch from
-// single- to multi-select has to plan as an in-place update carrying groupType
-// alone, never as the replace is_group forces, which would detach every label
-// nested under the group.
+// Switching an existing group's selection mode must preserve the identity
+// of the label and its children. Only groupType should appear in the write.
 func TestAccWorkspaceLabel_groupTypeChangesInPlace(t *testing.T) {
 	mock := newLinearMock()
 	srv := mock.server(t)
