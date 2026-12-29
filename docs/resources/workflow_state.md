@@ -4,14 +4,14 @@ page_title: "linear_workflow_state Resource - linear"
 subcategory: ""
 description: |-
   Manages a workflow state (issue status) of a Linear team.
-  Destroying the resource archives the state — Linear has no hard delete for workflow states. A state that still holds issues cannot be archived until they are moved.
+  Destroy archives an ordinary unused status. Move any active issues first. Linear also requires another state of the same type. Imported reserved and inherited statuses are read-only. Destroy only removes them from Terraform state.
 ---
 
 # linear_workflow_state (Resource)
 
 Manages a workflow state (issue status) of a Linear team.
 
-Destroying the resource archives the state — Linear has no hard delete for workflow states. A state that still holds issues cannot be archived until they are moved.
+Destroy archives an ordinary unused status. Move any active issues first. Linear also requires another state of the same type. Imported reserved and inherited statuses are read-only. Destroy only removes them from Terraform state.
 
 ## Example Usage
 
@@ -24,8 +24,8 @@ resource "linear_workflow_state" "in_review" {
   position = 2
 }
 
-# `type` is a plain string, not an enum — which is what makes `duplicate`
-# manageable here.
+# Import this existing state before applying. Linear reserves duplicate and
+# triage for its own statuses and cannot create replacements of these types.
 resource "linear_workflow_state" "duplicate" {
   team_id = linear_team.engineering.id
   name    = "Duplicate"
@@ -42,7 +42,7 @@ resource "linear_workflow_state" "duplicate" {
 - `color` (String) Colour of the state as a hex string, e.g. `#f2c94c`.
 - `name` (String) Name of the state, e.g. `In Review`.
 - `team_id` (String) UUID of the team the state belongs to. Changing it replaces the state — `workflowStateUpdate` has no `teamId`.
-- `type` (String) Category the state belongs to — one of `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled`, `duplicate`. Changing it replaces the state, since `workflowStateUpdate` has no `type`.
+- `type` (String) Choose `backlog`, `unstarted`, `started`, `completed` or `canceled`. Changing the type replaces the state. Linear reserves `triage` and `duplicate`. Keep existing imports unchanged or read those states through a data source.
 
 ### Optional
 
@@ -52,6 +52,7 @@ resource "linear_workflow_state" "duplicate" {
 ### Read-Only
 
 - `id` (String) UUID of the workflow state.
+- `inherited_from_id` (String) UUID of the source workflow state when inherited from a parent team.
 
 ## Import
 
