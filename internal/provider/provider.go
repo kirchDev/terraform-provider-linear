@@ -154,6 +154,7 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 		// Integrations and intake
 		NewWebhookResource,
 		NewIntegrationsSettingsResource,
+		NewIntegrationTemplateResource,
 		NewEmailIntakeAddressResource,
 		NewEmojiResource,
 		NewAgentSkillResource,
