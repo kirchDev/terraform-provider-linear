@@ -7,14 +7,12 @@
 //     Get/List/Write/Delete. Every call is a POST.
 //   - Auth: Authorization: <api key>. Linear rejects a "Bearer " prefix. A
 //     personal API key is scoped to one workspace.
-//   - Failures arrive as HTTP 200 with a populated errors[] array. The 404
-//     equivalent is extensions.type == "EntityNotFoundError", which is what
-//     NotFound keys off — never the status code. Get that wrong and a Read never
-//     drops a deleted resource from state, so the next plan dies at refresh.
-//   - Rate limiting is 1500 requests/hour per key, reported through
-//     X-RateLimit-Requests-Remaining. A 429 carries Retry-After; the client
-//     honours it (and retries transient 5xx with backoff) transparently, so
-//     resources never see either.
+//   - Failures may arrive as HTTP 200 with a populated errors[] array.
+//     The public SDK has no dedicated deletion signal. Every GraphQL
+//     error, including a historical EntityNotFoundError, fails the request.
+//   - API keys share a 2,500 request hourly budget per user. Complexity and
+//     endpoint limits also apply. Honour Retry-After on rejected requests.
+//     Only reads are safe to replay after an ambiguous server error.
 //   - A rejected mutation input comes back as "Argument Validation Error", a
 //     message that names neither the field nor the rule. What names them is
 //     extensions.validationErrors, so APIError renders that alongside the
@@ -34,6 +32,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -67,6 +66,9 @@ type Client struct {
 	// remaining caches the last X-RateLimit-Requests-Remaining value seen, for
 	// diagnostics. Stored as value+1 so zero means "never seen".
 	remaining atomic.Int64
+
+	// Keys are static field lists only, scoped to this configured client.
+	rejectedSelections sync.Map
 }
 
 // New constructs a Client. An empty endpoint falls back to DefaultEndpoint.
@@ -75,10 +77,14 @@ func New(endpoint, token string) *Client {
 		endpoint = DefaultEndpoint
 	}
 	return &Client{
-		httpClient: &http.Client{Timeout: 60 * time.Second},
-		endpoint:   strings.TrimRight(endpoint, "/"),
-		token:      token,
-		userAgent:  "terraform-provider-linear (+https://github.com/kirchDev/terraform-provider-linear)",
+		httpClient: &http.Client{
+			Timeout: 60 * time.Second,
+			// A redirect could replay a mutation or forward the API key.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		endpoint:  strings.TrimRight(endpoint, "/"),
+		token:     token,
+		userAgent: "terraform-provider-linear (+https://github.com/kirchDev/terraform-provider-linear)",
 
 		backoffBase: time.Second,
 	}
@@ -87,14 +93,13 @@ func New(endpoint, token string) *Client {
 // Query executes a GraphQL query document and, when out is non-nil, unmarshals
 // the "data" object into it.
 func (c *Client) Query(ctx context.Context, doc string, vars map[string]any, out any) error {
-	return c.execute(ctx, doc, vars, out)
+	return c.execute(ctx, doc, vars, out, false)
 }
 
 // Mutate executes a GraphQL mutation document and, when out is non-nil,
-// unmarshals the "data" object into it. Transport-wise it is identical to
-// Query — the split exists so calling code reads as create/read/update/delete.
+// unmarshals the "data" object into it. Only explicit rate-limit rejections can be retried.
 func (c *Client) Mutate(ctx context.Context, doc string, vars map[string]any, out any) error {
-	return c.execute(ctx, doc, vars, out)
+	return c.execute(ctx, doc, vars, out, true)
 }
 
 // RequestsRemaining reports the hourly budget left according to the last
@@ -115,6 +120,20 @@ func NotFound(err error) bool {
 		return e.HasType(entityNotFound)
 	}
 	return false
+}
+
+// RejectedSelection reports whether this optional selection already failed
+// schema validation while the same query's public fields succeeded.
+func (c *Client) RejectedSelection(selection string) bool {
+	_, ok := c.rejectedSelections.Load(selection)
+	return ok
+}
+
+// RejectSelection records a rejected selection once per configured client.
+// It returns true on the first observation, for one migration diagnostic.
+func (c *Client) RejectSelection(selection string) bool {
+	_, known := c.rejectedSelections.LoadOrStore(selection, struct{}{})
+	return !known
 }
 
 // GraphQLError is one entry of a GraphQL errors[] array.
@@ -212,6 +231,9 @@ type APIError struct {
 	Operation  string
 	Errors     []GraphQLError
 	Body       string
+	// Partial marks a result with data or a malformed error envelope. It may
+	// contain the result of a write and cannot establish a schema rejection.
+	Partial bool
 }
 
 func (e *APIError) Error() string {
@@ -250,7 +272,28 @@ type response struct {
 	Errors []GraphQLError  `json:"errors"`
 }
 
-func (c *Client) execute(ctx context.Context, doc string, vars map[string]any, out any) error {
+func (r response) hasData() bool {
+	return len(r.Data) > 0 && string(r.Data) != "null"
+}
+
+func (r response) rateLimited() bool {
+	if r.hasData() || len(r.Errors) == 0 {
+		return false
+	}
+	for _, ge := range r.Errors {
+		typ, code := ge.Type(), ge.Extension["code"]
+		if (typ != "" && typ != rateLimitedType && typ != "ratelimited") ||
+			(code != nil && code != "RATELIMITED") || (code == nil && typ == "") {
+			return false
+		}
+		if status := ge.Extension["statusCode"]; status != nil && status != float64(http.StatusTooManyRequests) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) execute(ctx context.Context, doc string, vars map[string]any, out any, mutation bool) error {
 	payload := map[string]any{"query": doc}
 	if len(vars) > 0 {
 		payload["variables"] = vars
@@ -283,55 +326,56 @@ func (c *Client) execute(ctx context.Context, doc string, vars map[string]any, o
 		}
 		c.recordRateLimit(res)
 
-		// Rate limited: wait out Retry-After and try again.
-		if res.StatusCode == http.StatusTooManyRequests && attempt < maxAttempts {
+		var envelope response
+		decodeErr := json.Unmarshal(data, &envelope)
+		// Older endpoints also report a rate-limit rejection inside a 200
+		// or 400. A partial response may contain the result of a write.
+		limited := res.StatusCode == http.StatusTooManyRequests && (!mutation || len(bytes.TrimSpace(data)) == 0)
+		if decodeErr == nil && (res.StatusCode == http.StatusOK || res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusTooManyRequests) {
+			limited = limited || envelope.rateLimited() || (res.StatusCode == http.StatusTooManyRequests && !envelope.hasData() && len(envelope.Errors) == 0)
+		}
+		if limited && attempt < maxAttempts {
 			if err := sleepCtx(ctx, retryAfter(res)); err != nil {
 				return err
 			}
 			continue
 		}
 
-		// Transient server errors: exponential backoff and retry.
-		if res.StatusCode >= 500 && attempt < maxAttempts {
+		// A failed response can follow a committed write.
+		if !mutation && res.StatusCode >= 500 && attempt < maxAttempts {
 			if err := sleepCtx(ctx, backoff(c.backoffBase, attempt)); err != nil {
 				return err
 			}
 			continue
 		}
 
-		if res.StatusCode < 200 || res.StatusCode >= 300 {
-			apiErr := &APIError{StatusCode: res.StatusCode, Operation: op, Body: strings.TrimSpace(string(data))}
-			var envelope response
-			if json.Unmarshal(data, &envelope) == nil {
-				apiErr.Errors = envelope.Errors
+		if res.StatusCode < 200 || res.StatusCode >= 300 || len(envelope.Errors) > 0 {
+			// Proxies may echo the request body and GraphQL validation may
+			// embed input values. Never put webhook secrets or credentials
+			// from a failed request in diagnostics.
+			input, _ := vars["input"].(map[string]any)
+			secret, _ := input["secret"].(string)
+			for i := range envelope.Errors {
+				ge := &envelope.Errors[i]
+				ge.Message = redact(ge.Message, c.token, secret)
+				redactFields(ge.Extension, c.token, secret)
 			}
-			return apiErr
-		}
-
-		var envelope response
-		if err := json.Unmarshal(data, &envelope); err != nil {
-			return fmt.Errorf("decoding %s response: %w", op, err)
-		}
-
-		// The whole point of this client: a 200 can still be a failure.
-		if len(envelope.Errors) > 0 {
-			apiErr := &APIError{
+			return &APIError{
 				StatusCode: res.StatusCode,
 				Operation:  op,
 				Errors:     envelope.Errors,
-				Body:       strings.TrimSpace(string(data)),
+				Body:       http.StatusText(res.StatusCode),
+				Partial:    envelope.hasData() || decodeErr != nil,
 			}
-			// A rate limit reported inside a 200 deserves the same retry as a 429.
-			if apiErr.HasType(rateLimitedType) && attempt < maxAttempts {
-				if err := sleepCtx(ctx, retryAfter(res)); err != nil {
-					return err
-				}
-				continue
-			}
-			return apiErr
+		}
+		if decodeErr != nil {
+			return fmt.Errorf("decoding %s response: %w", op, decodeErr)
+		}
+		if !envelope.hasData() {
+			return fmt.Errorf("linear API %s returned no data or errors", op)
 		}
 
-		if out != nil && len(envelope.Data) > 0 {
+		if out != nil {
 			if err := json.Unmarshal(envelope.Data, out); err != nil {
 				return fmt.Errorf("decoding %s data: %w", op, err)
 			}
@@ -378,7 +422,7 @@ func operationName(doc string) string {
 // retryAfter derives how long to wait before retrying a rate-limited request.
 func retryAfter(res *http.Response) time.Duration {
 	if h := res.Header.Get("Retry-After"); h != "" {
-		if secs, err := strconv.ParseFloat(h, 64); err == nil && secs > 0 {
+		if secs, err := strconv.ParseFloat(h, 64); err == nil && secs > 0 && secs <= float64(math.MaxInt64/int64(time.Second)) {
 			return time.Duration(secs * float64(time.Second))
 		}
 	}
@@ -404,5 +448,35 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	case <-t.C:
 		return nil
+	}
+}
+
+func redact(message string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "[redacted]")
+		}
+	}
+	return message
+}
+
+func redactFields(value any, secrets ...string) {
+	switch fields := value.(type) {
+	case map[string]any:
+		for key, field := range fields {
+			if s, ok := field.(string); ok {
+				fields[key] = redact(s, secrets...)
+			} else {
+				redactFields(field, secrets...)
+			}
+		}
+	case []any:
+		for i, field := range fields {
+			if s, ok := field.(string); ok {
+				fields[i] = redact(s, secrets...)
+			} else {
+				redactFields(field, secrets...)
+			}
+		}
 	}
 }
