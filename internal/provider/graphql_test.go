@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
 
@@ -163,6 +165,29 @@ func TestGitAutomationTargetBranchReadAndImport(t *testing.T) {
 		var unavailable *unobservableError
 		if err == nil || errors.Is(err, errConfirmedAbsent) || errors.As(err, &unavailable) != (team != "") {
 			t.Fatalf("unlinked branch with team %q: %v", team, err)
+		}
+	}
+}
+
+func TestMembershipProtectsUserAndParentTeams(t *testing.T) {
+	c := graphqlServer(t, func(req mockRequest) string {
+		if !strings.Contains(req.Query, "teamMembershipDelete(id: $id, alsoLeaveParentTeams: false)") || req.Variables["id"] != "membership" {
+			t.Errorf("membership delete did not preserve ancestor teams: %s", req.Query)
+		}
+		return `{"data":{"teamMembershipDelete":{"success":true}}}`
+	})
+	if err := teamMembershipEntity.remove(t.Context(), c, "membership"); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []string{
+		`{"id":"membership","team":{"id":"team"}}`,
+		`{"id":"membership","team":{"id":"team"},"user":{"id":"other"}}`,
+		`{"id":"membership","team":{"id":"other"},"user":{"id":"user"}}`,
+		`{"id":"membership","team":{},"user":{"id":"user"}}`,
+	} {
+		model := teamMembershipModel{TeamID: types.StringValue("team"), UserID: types.StringValue("user")}
+		if err := model.decode(t.Context(), json.RawMessage(row)); err == nil {
+			t.Errorf("accepted a different membership: %s", row)
 		}
 	}
 }

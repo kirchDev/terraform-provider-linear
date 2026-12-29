@@ -3,15 +3,15 @@
 page_title: "linear_team_membership Resource - linear"
 subcategory: ""
 description: |-
-  Manages the membership of a user in a Linear team, including whether they own it.
-  Destroying the resource removes the user from the team; it does not deactivate the user.
+  Manages the membership of a user in a Linear team, including its sidebar position. Ownership is reported by Linear.
+  Adding a regular member can also add them to ancestor teams. Import existing memberships by membership UUID. Destroy removes only the managed membership. The user stays active and keeps memberships in parent teams. Linear prevents leaving the final active team and requires SCIM-managed memberships to be changed at the identity provider.
 ---
 
 # linear_team_membership (Resource)
 
-Manages the membership of a user in a Linear team, including whether they own it.
+Manages the membership of a user in a Linear team, including its sidebar position. Ownership is reported by Linear.
 
-Destroying the resource removes the user from the team; it does not deactivate the user.
+Adding a regular member can also add them to ancestor teams. Import existing memberships by membership UUID. Destroy removes only the managed membership. The user stays active and keeps memberships in parent teams. Linear prevents leaving the final active team and requires SCIM-managed memberships to be changed at the identity provider.
 
 ## Example Usage
 
@@ -23,7 +23,6 @@ data "linear_user" "alice" {
 resource "linear_team_membership" "alice_engineering" {
   team_id = linear_team.engineering.id
   user_id = data.linear_user.alice.id
-  owner   = true
 }
 ```
 
@@ -37,7 +36,7 @@ resource "linear_team_membership" "alice_engineering" {
 
 ### Optional
 
-- `owner` (Boolean) Whether the user owns the team — team owners may change its settings.
+- `owner` (Boolean, Deprecated) Whether the user owns the team — team owners may change its settings.
 - `sort_order` (Number) Sort position of the team in the user's sidebar.
 
 ### Read-Only

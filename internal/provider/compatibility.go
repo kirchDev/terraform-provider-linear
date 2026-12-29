@@ -11,6 +11,9 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
@@ -45,6 +48,24 @@ var internalWorkspaceInputs = map[string]string{
 	"customersConfiguration":        "customers_configuration_json",
 	"themeSettings":                 "theme_settings_json",
 	"slaEnabled":                    "sla_enabled",
+}
+
+const legacyInputWarning = "Linear no longer publishes this input. Remove it from configuration and manage it in Linear if the API rejects it."
+
+func markLegacyInputs(s *schema.Schema, inputs map[string]string) {
+	for _, name := range inputs {
+		switch a := s.Attributes[name].(type) {
+		case schema.BoolAttribute:
+			a.DeprecationMessage = legacyInputWarning
+			s.Attributes[name] = a
+		case schema.StringAttribute:
+			a.DeprecationMessage = legacyInputWarning
+			s.Attributes[name] = a
+		case schema.ListAttribute:
+			a.DeprecationMessage = legacyInputWarning
+			s.Attributes[name] = a
+		}
+	}
 }
 
 // A validation rejection happens before execution. Permission failures,
@@ -259,4 +280,61 @@ func updateLegacyFields(ctx context.Context, data privateState, prior, plan any,
 				" without verifying them. Run a fresh plan to check for drift before changing these settings.")
 	}
 	return compatibilityFields(selection)
+}
+
+// After a verified fallback, remove stale unconfigured values from the plan
+// only. Sending null to the API could reset settings the practitioner no
+// longer manages. The regular input builders omit these null attributes.
+func forgetUnavailable(ctx context.Context, prior, config compatibilityModel, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+	unavailable := rejectedFields(ctx, req.Private, &resp.Diagnostics)
+	if unavailable == "" {
+		return
+	}
+	resp.Diagnostics.Append(req.State.Get(ctx, prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	values := prior.legacyValues()
+	if unavailable != compatibilityFields(values) {
+		return
+	}
+	resp.Diagnostics.Append(req.Config.Get(ctx, config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	for field, current := range config.legacyValues() {
+		if !current.IsNull() || values[field].IsNull() || values[field].IsUnknown() {
+			continue
+		}
+		key, _, _ := strings.Cut(field, " ")
+		name := internalWorkspaceInputs[key]
+		if name == "" {
+			name = internalTeamInputs[key]
+		}
+		switch key {
+		case "joinByDefault":
+			name = "join_by_default"
+		case "restrictAgentInvocationToMembers":
+			name = "restrict_agent_invocation_to_members"
+		}
+		if name != "" {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(name), current)...)
+		}
+	}
+}
+
+// GraphQL returns an explicit null when a selected nullable field is cleared.
+// A field we could not select must instead keep the last known value.
+func legacyValue[T attr.Value](fields map[string]json.RawMessage, name string, previous, current T) T {
+	if _, ok := fields[name]; ok {
+		return current
+	}
+	if !previous.IsUnknown() {
+		return previous
+	}
+	var zero T
+	return zero
 }

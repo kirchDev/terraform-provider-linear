@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
+	"github.com/hashicorp/terraform-plugin-framework-validators/boolvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
 
 // Team is the widest entity Linear exposes, and its create input is markedly
@@ -23,40 +28,50 @@ import (
 // generator. Duration, cooldown and start day are team settings and live here.
 var teamEntity = entity{
 	name: "team",
-	fields: `id name key description icon color private timezone
+	fields: `id name key description icon color visibility timezone retiredAt scimManaged scimGroupName
 		cyclesEnabled cycleStartDay cycleDuration cycleCooldownTime cycleLockToActive
 		cycleIssueAutoAssignStarted cycleIssueAutoAssignCompleted upcomingCycleCount
 		triageEnabled requirePriorityToLeaveTriage
 		autoArchivePeriod autoClosePeriod autoCloseStateId autoCloseParentIssues autoCloseChildIssues
 		defaultIssueEstimate issueEstimationType issueEstimationAllowZero issueEstimationExtended
 		groupIssueHistory setIssueSortOrderOnStateChange initiativesEnabled
-		inheritIssueEstimation inheritWorkflowStatuses inheritSlackAutoCreateProjectChannel
-		slackAutoCreateProjectChannel aiThreadSummariesEnabled aiDiscussionSummariesEnabled
-		allMembersCanJoin joinByDefault securitySettings
+		inheritIssueEstimation inheritWorkflowStatuses
+		aiThreadSummariesEnabled aiDiscussionSummariesEnabled
+		allMembersCanJoin securitySettings
 		parent { id } defaultIssueState { id } defaultProjectTemplate { id }
 		defaultTemplateForMembers { id } defaultTemplateForNonMembers { id }`,
 }
 
 // NewTeamResource returns a new linear_team resource.
 func NewTeamResource() resource.Resource {
-	return &standardResource{
+	return &teamResource{&standardResource{
 		entity:   teamEntity,
 		typeName: "team",
 		kind:     "team",
 		schema:   teamSchema,
+		updateFn: updateTeam,
 		newModel: func() crudModel { return &teamModel{} },
-	}
+	}}
+}
+
+type teamResource struct{ *standardResource }
+
+func (r *teamResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	forgetUnavailable(ctx, &teamModel{}, &teamModel{}, req, resp)
 }
 
 type teamAttributes struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Key         string  `json:"key"`
-	Description *string `json:"description"`
-	Icon        *string `json:"icon"`
-	Color       *string `json:"color"`
-	Private     bool    `json:"private"`
-	Timezone    string  `json:"timezone"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Key           string  `json:"key"`
+	Description   *string `json:"description"`
+	Icon          *string `json:"icon"`
+	Color         *string `json:"color"`
+	Visibility    string  `json:"visibility"`
+	RetiredAt     *string `json:"retiredAt"`
+	SCIMManaged   bool    `json:"scimManaged"`
+	SCIMGroupName *string `json:"scimGroupName"`
+	Timezone      string  `json:"timezone"`
 
 	CyclesEnabled                 bool    `json:"cyclesEnabled"`
 	CycleStartDay                 float64 `json:"cycleStartDay"`
@@ -106,15 +121,20 @@ type teamAttributes struct {
 }
 
 type teamModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Key         types.String `tfsdk:"key"`
-	Description types.String `tfsdk:"description"`
-	Icon        types.String `tfsdk:"icon"`
-	Color       types.String `tfsdk:"color"`
-	Private     types.Bool   `tfsdk:"private"`
-	Timezone    types.String `tfsdk:"timezone"`
-	ParentID    types.String `tfsdk:"parent_id"`
+	ID                    types.String `tfsdk:"id"`
+	Name                  types.String `tfsdk:"name"`
+	Key                   types.String `tfsdk:"key"`
+	Description           types.String `tfsdk:"description"`
+	Icon                  types.String `tfsdk:"icon"`
+	Color                 types.String `tfsdk:"color"`
+	Private               types.Bool   `tfsdk:"private"`
+	Visibility            types.String `tfsdk:"visibility"`
+	RetiredAt             types.String `tfsdk:"retired_at"`
+	CycleEnabledStartDate types.String `tfsdk:"cycle_enabled_start_date"`
+	SCIMManaged           types.Bool   `tfsdk:"scim_managed"`
+	SCIMGroupName         types.String `tfsdk:"scim_group_name"`
+	Timezone              types.String `tfsdk:"timezone"`
+	ParentID              types.String `tfsdk:"parent_id"`
 
 	CyclesEnabled                 types.Bool    `tfsdk:"cycles_enabled"`
 	CycleStartDay                 types.Float64 `tfsdk:"cycle_start_day"`
@@ -181,7 +201,15 @@ func (m *teamModel) decode(_ context.Context, raw json.RawMessage) error {
 	m.Description = types.StringPointerValue(a.Description)
 	m.Icon = types.StringPointerValue(a.Icon)
 	m.Color = types.StringPointerValue(a.Color)
-	m.Private = types.BoolValue(a.Private)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	m.Visibility = stringOrNull(a.Visibility)
+	m.Private = types.BoolValue(a.Visibility == "private")
+	m.RetiredAt = timestampValue(m.RetiredAt, a.RetiredAt)
+	m.SCIMManaged = types.BoolValue(a.SCIMManaged)
+	m.SCIMGroupName = types.StringPointerValue(a.SCIMGroupName)
 	m.Timezone = types.StringValue(a.Timezone)
 	m.ParentID = keepCleared(m.ParentID, refID(a.Parent))
 
@@ -214,14 +242,14 @@ func (m *teamModel) decode(_ context.Context, raw json.RawMessage) error {
 
 	m.InheritIssueEstimation = types.BoolValue(a.InheritIssueEstimation)
 	m.InheritWorkflowStatuses = types.BoolValue(a.InheritWorkflowStatuses)
-	m.InheritSlackAutoCreateProjectChannel = types.BoolValue(a.InheritSlackAutoCreateProjectChannel)
-	m.SlackAutoCreateProjectChannel = types.BoolPointerValue(a.SlackAutoCreateProjectChannel)
+	m.InheritSlackAutoCreateProjectChannel = legacyValue(fields, "inheritSlackAutoCreateProjectChannel", m.InheritSlackAutoCreateProjectChannel, types.BoolValue(a.InheritSlackAutoCreateProjectChannel))
+	m.SlackAutoCreateProjectChannel = legacyValue(fields, "slackAutoCreateProjectChannel", m.SlackAutoCreateProjectChannel, types.BoolPointerValue(a.SlackAutoCreateProjectChannel))
 
 	m.AIThreadSummariesEnabled = types.BoolValue(a.AIThreadSummariesEnabled)
 	m.AIDiscussionSummariesEnabled = types.BoolValue(a.AIDiscussionSummariesEnabled)
 
 	m.AllMembersCanJoin = types.BoolPointerValue(a.AllMembersCanJoin)
-	m.JoinByDefault = types.BoolPointerValue(a.JoinByDefault)
+	m.JoinByDefault = legacyValue(fields, "joinByDefault", m.JoinByDefault, types.BoolPointerValue(a.JoinByDefault))
 
 	m.DefaultIssueStateID = keepCleared(m.DefaultIssueStateID, refID(a.DefaultIssueState))
 	m.DefaultProjectTemplateID = keepCleared(m.DefaultProjectTemplateID, refID(a.DefaultProjectTemplate))
@@ -229,16 +257,48 @@ func (m *teamModel) decode(_ context.Context, raw json.RawMessage) error {
 	m.DefaultTemplateForNonMembersID = keepCleared(
 		m.DefaultTemplateForNonMembersID, refID(a.DefaultTemplateForNonMembers))
 
-	m.SecuritySettingsJSON = jsonAttr(a.SecuritySettings)
+	m.SecuritySettingsJSON = selectedSettings(m.SecuritySettingsJSON, a.SecuritySettings)
 	return nil
 }
 
-// createOnlyOmitted lists what TeamCreateInput cannot carry. Used by
+func (m *teamModel) legacyValues() map[string]attr.Value {
+	return map[string]attr.Value{
+		"joinByDefault":                        m.JoinByDefault,
+		"inheritSlackAutoCreateProjectChannel": m.InheritSlackAutoCreateProjectChannel,
+		"slackAutoCreateProjectChannel":        m.SlackAutoCreateProjectChannel,
+	}
+}
+
+// Team retirement must be sent alone. Restore before editing a retired team,
+// and finish other changes before making an active team read-only.
+func updateTeam(ctx context.Context, c *client.Client, id string, in map[string]any) error {
+	when, retiring := in["retiredAt"]
+	delete(in, "retiredAt")
+	retire := func() error {
+		return teamEntity.update(ctx, c, id, map[string]any{"retiredAt": when}, nil)
+	}
+	if retiring && when == nil {
+		if err := retire(); err != nil {
+			return err
+		}
+	}
+	if len(in) > 0 {
+		if err := teamEntity.update(ctx, c, id, in, nil); err != nil {
+			return err
+		}
+	}
+	if retiring && when != nil {
+		return retire()
+	}
+	return nil
+}
+
+// needsUpdateAfterCreate checks what TeamCreateInput cannot carry. Used by
 // needsUpdateAfterCreate so the first apply still lands them.
 func (m *teamModel) needsUpdateAfterCreate() bool {
-	set := func(vs ...interface{ IsNull() bool }) bool {
+	set := func(vs ...attr.Value) bool {
 		for _, v := range vs {
-			if !v.IsNull() {
+			if !v.IsNull() && !v.IsUnknown() {
 				return true
 			}
 		}
@@ -249,6 +309,7 @@ func (m *teamModel) needsUpdateAfterCreate() bool {
 		m.AllMembersCanJoin, m.JoinByDefault,
 		m.AutoCloseParentIssues, m.AutoCloseChildIssues,
 		m.DefaultIssueStateID, m.SecuritySettingsJSON,
+		m.RetiredAt, m.CycleEnabledStartDate, m.SCIMManaged, m.SCIMGroupName,
 	)
 }
 
@@ -264,7 +325,11 @@ func (m *teamModel) input(_ context.Context, forUpdate bool) map[string]any {
 	putString(in, "description", m.Description, false)
 	putString(in, "icon", m.Icon, false)
 	putString(in, "color", m.Color, false)
-	putBool(in, "private", m.Private, false)
+	// A private team must be private from its very first moment. Preserve
+	// the legacy create input only when needed. Never retry without it.
+	if forUpdate || m.Private.ValueBool() {
+		putBool(in, "private", m.Private, false)
+	}
 	putString(in, "timezone", m.Timezone, false)
 	// The reference attributes go through putRef, which reads `""` as an explicit
 	// clear — the one intent Optional + Computed otherwise leaves unsayable.
@@ -316,6 +381,10 @@ func (m *teamModel) input(_ context.Context, forUpdate bool) map[string]any {
 		putBool(in, "aiDiscussionSummariesEnabled", m.AIDiscussionSummariesEnabled, false)
 		putBool(in, "allMembersCanJoin", m.AllMembersCanJoin, false)
 		putBool(in, "joinByDefault", m.JoinByDefault, false)
+		putRetirement(in, m.RetiredAt)
+		putString(in, "cycleEnabledStartDate", m.CycleEnabledStartDate, false)
+		putBool(in, "scimManaged", m.SCIMManaged, false)
+		putString(in, "scimGroupName", m.SCIMGroupName, false)
 		putBool(in, "autoCloseParentIssues", m.AutoCloseParentIssues, false)
 		putBool(in, "autoCloseChildIssues", m.AutoCloseChildIssues, false)
 		putRef(in, "defaultIssueStateId", m.DefaultIssueStateID)
@@ -356,7 +425,7 @@ func teamSchema() schema.Schema {
 		}
 	}
 
-	return schema.Schema{
+	result := schema.Schema{
 		MarkdownDescription: "Manages a Linear team — the container for issues, cycles, workflow states and " +
 			"templates.\n\n" +
 			"Cycle configuration lives here rather than in a resource of its own: Linear generates cycles itself " +
@@ -383,9 +452,30 @@ func teamSchema() schema.Schema {
 			"description": optString("Description of the team."),
 			"icon":        optString("Icon of the team."),
 			"color":       optString("Colour of the team as a hex string."),
-			"private":     optBool("Whether the team is private — visible only to its members."),
-			"timezone":    optString("Timezone the team's cycles and SLAs are computed in, e.g. `Europe/Berlin`."),
-			"parent_id":   optString("UUID of the parent team this team nests under." + clearWithEmptyString),
+			"private": optBool("Whether the team is private. A private create requires the legacy `TeamCreateInput.private` field. " +
+				"If Linear rejects it, create a private team in Linear and import its UUID. The provider never creates a public team first."),
+			"visibility": schema.StringAttribute{
+				MarkdownDescription: "Effective visibility, `public`, `private` or `restricted`. A restricted team is inside a private team boundary.",
+				Computed:            true,
+			},
+			"retired_at": schema.StringAttribute{
+				MarkdownDescription: "RFC 3339 timestamp to retire a team without deleting its data. Set `\"\"` to restore it. " +
+					"Retire or move active sub-teams before their parent, and restore the parent first.",
+				Optional: true, Computed: true, PlanModifiers: keepString(),
+				Validators: []validator.String{dateTimeValidator{allowRestore: true}},
+			},
+			"cycle_enabled_start_date": schema.StringAttribute{
+				MarkdownDescription: "**Write-only** RFC 3339 start time for enabling cycles. Linear accepts this setting on update only and does not report it back. Removing it stops managing the value.",
+				Optional:            true, Validators: []validator.String{dateTimeValidator{}},
+			},
+			"scim_managed": schema.BoolAttribute{
+				MarkdownDescription: "Whether SCIM controls membership. Only workspace admins or owners can explicitly set `false` to stop SCIM management. Omit to keep the current value.",
+				Optional:            true, Computed: true, PlanModifiers: keepBool(),
+				Validators: []validator.Bool{boolvalidator.Equals(false)},
+			},
+			"scim_group_name": optString("SCIM group name for this team."),
+			"timezone":        optString("Timezone the team's cycles and SLAs are computed in, e.g. `Europe/Berlin`."),
+			"parent_id":       optString("UUID of the parent team this team nests under." + clearWithEmptyString),
 
 			"cycles_enabled":                    optBool("Whether Linear generates cycles for the team."),
 			"cycle_start_day":                   optFloat("Weekday cycles start on, `0` being Sunday."),
@@ -416,7 +506,7 @@ func teamSchema() schema.Schema {
 
 			"group_issue_history": optBool("Whether the issue history groups consecutive changes by the same author."),
 			"set_issue_sort_order_on_state_change": optString("Where an issue lands in the new state's list when " +
-				"its state changes — `top`, `bottom` or `noChange`."),
+				"its state changes — `first`, `last` or `noAction`."),
 			"initiatives_enabled": optBool("Whether the team's projects can belong to initiatives."),
 
 			"inherit_issue_estimation":  optBool("Whether estimation settings are inherited from the parent team."),
@@ -430,7 +520,7 @@ func teamSchema() schema.Schema {
 			"ai_discussion_summaries_enabled": optBool("Whether Linear summarises discussions for this team."),
 
 			"all_members_can_join": optBool("Whether any workspace member can join the team without an invite."),
-			"join_by_default":      optBool("Whether new workspace members join this team automatically."),
+			"join_by_default":      optBool("Whether new workspace members join this team automatically. Requires workspace admin or owner permissions. Drift detection requires legacy read support."),
 
 			"default_issue_state_id": optString(
 				"UUID of the workflow state new issues start in." + clearWithEmptyString),
@@ -444,9 +534,9 @@ func teamSchema() schema.Schema {
 
 			"security_settings_json": schema.StringAttribute{
 				MarkdownDescription: "Team security settings as a JSON object — which role may manage what, e.g. " +
-					"`jsonencode({ labelManagement = \"admin\", templateManagement = \"member\" })`. Keys: " +
+					"`jsonencode({ labelManagement = \"owner\", templateManagement = \"member\" })`. Keys: " +
 					"`agentSkillsManagement`, `automationManagement`, `issueSharing`, `labelManagement`, " +
-					"`memberManagement`, `teamManagement`, `templateManagement`. Compared semantically. " +
+					"`memberManagement`, `pinnedViewManagement`, `teamManagement`, `templateManagement`. Each value is `owner` or `member`. Only configured keys are compared. " +
 					"**Not writable on every plan.** Every key here takes a team role, and team owners are not " +
 					"available on Linear's smaller plans; where they are not, `teamUpdate` refuses the attribute " +
 					"outright with `invalid input: team owners not available`. The gate is the attribute rather " +
@@ -456,6 +546,7 @@ func teamSchema() schema.Schema {
 				Optional:      true,
 				Computed:      true,
 				CustomType:    jsontypes.NormalizedType{},
+				Validators:    []validator.String{jsonObjectValidator{roles: []string{"member", "owner"}}},
 				PlanModifiers: keepJSON(),
 			},
 
@@ -484,4 +575,6 @@ func teamSchema() schema.Schema {
 			},
 		},
 	}
+	markLegacyInputs(&result, internalTeamInputs)
+	return result
 }
