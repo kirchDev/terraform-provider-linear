@@ -9,23 +9,14 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// Views are the reason this provider exists — the community provider has none,
-// and its pull request for them has been open since November 2023. What stalled
-// it is the filter.
-//
-// IssueFilter has 122 top-level fields, arbitrarily nested, and Linear
-// normalises filterData server-side before storing it. Typed HCL would freeze
-// the provider against a schema that moves, and a plain string attribute drifts
-// on every plan because the bytes coming back are not the bytes sent. So the
-// filter goes through as raw JSON in a jsontypes.Normalized attribute, which
-// compares semantically.
+// Linear normalizes deeply nested filters before storing them. Compare
+// their JSON semantically so key order alone never plans an update.
 var customViewEntity = entity{
 	name: "customView",
 	fields: `id name description icon color shared modelName
@@ -35,12 +26,60 @@ var customViewEntity = entity{
 
 // NewCustomViewResource returns a new linear_custom_view resource.
 func NewCustomViewResource() resource.Resource {
-	return &standardResource{
+	return &customViewResource{&standardResource{
 		entity:   customViewEntity,
 		typeName: "custom_view",
 		kind:     "custom view",
 		schema:   customViewSchema,
 		newModel: func() crudModel { return &customViewModel{} },
+	}}
+}
+
+type customViewResource struct{ *standardResource }
+
+// Linear evaluates project, initiative and feed filters in that order. On a
+// model switch remove competing filters explicitly. filterData is non-null
+// even on non-issue views. Preserve it until an issue filter is configured.
+func (r *customViewResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var config, prior customViewModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	filters := []struct {
+		name                 string
+		configured, previous jsontypes.Normalized
+	}{
+		{"filter_json", config.FilterJSON, prior.FilterJSON},
+		{"project_filter_json", config.ProjectFilterJSON, prior.ProjectFilterJSON},
+		{"initiative_filter_json", config.InitiativeFilterJSON, prior.InitiativeFilterJSON},
+		{"feed_item_filter_json", config.FeedItemFilterJSON, prior.FeedItemFilterJSON},
+	}
+	selected := -1
+	for i, filter := range filters {
+		if !filter.configured.IsNull() {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 {
+		return
+	}
+	for i, filter := range filters {
+		if i == 0 || i == selected || filter.previous.IsNull() {
+			continue
+		}
+		next := jsontypes.NewNormalizedNull()
+		if filters[selected].configured.IsUnknown() {
+			next = jsontypes.NewNormalizedUnknown()
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(filter.name), next)...)
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("model_name"), types.StringUnknown())...)
 	}
 }
 
@@ -121,14 +160,15 @@ func (m *customViewModel) input(_ context.Context, forUpdate bool) map[string]an
 	// so the null goes over explicitly — which is why team_id stays plain Optional
 	// while description, icon and colour are Optional + Computed.
 	putString(in, "teamId", m.TeamID, forUpdate)
-	putString(in, "projectId", m.ProjectID, forUpdate)
-	putString(in, "initiativeId", m.InitiativeID, forUpdate)
+	if !forUpdate {
+		putString(in, "projectId", m.ProjectID, false)
+		putString(in, "initiativeId", m.InitiativeID, false)
+	}
 	putString(in, "ownerId", m.OwnerID, false)
 
-	// The four filters are mutually exclusive — a validator enforces that — so at
-	// most one of these ever lands in the input. Malformed JSON is impossible
-	// here: jsontypes.Normalized rejects it at validate time.
-	_ = putJSON(in, "filterData", m.FilterJSON, forUpdate)
+	// Issue filters clear with {}, while the three other filters clear
+	// with null. Omitting all four preserves the current view on update.
+	_ = putJSON(in, "filterData", m.FilterJSON, false)
 	_ = putJSON(in, "projectFilterData", m.ProjectFilterJSON, forUpdate)
 	_ = putJSON(in, "initiativeFilterData", m.InitiativeFilterJSON, forUpdate)
 	_ = putJSON(in, "feedItemFilterData", m.FeedItemFilterJSON, forUpdate)
@@ -155,7 +195,7 @@ func customViewSchema() schema.Schema {
 			Computed:            true,
 			CustomType:          jsontypes.NormalizedType{},
 			Validators: []validator.String{
-				stringvalidator.ConflictsWith(filterExpressions...),
+				stringvalidator.ConflictsWith(filterExpressions...), jsonObjectValidator{},
 			},
 			PlanModifiers: keepJSON(),
 		}
@@ -164,12 +204,12 @@ func customViewSchema() schema.Schema {
 	return schema.Schema{
 		MarkdownDescription: "Manages a Linear custom view — a saved, filtered list of issues, projects, " +
 			"initiatives or feed items.\n\n" +
-			"The filter goes through as a JSON object rather than typed HCL. Linear's `IssueFilter` alone has 122 " +
+			"The filter goes through as a JSON object rather than typed HCL. Linear's `IssueFilter` has many " +
 			"top-level fields and nests arbitrarily, and the server normalises what it stores, so a typed schema " +
 			"would freeze against a moving API and a plain string would report drift on every plan. The " +
 			"`*_json` attributes are compared semantically instead.\n\n" +
-			"Set exactly one of `filter_json`, `project_filter_json`, `initiative_filter_json` or " +
-			"`feed_item_filter_json` — which one decides what the view lists.\n\n" +
+			"Set at most one of `filter_json`, `project_filter_json`, `initiative_filter_json` or " +
+			"`feed_item_filter_json`. Changing the filter category removes competing filters. Omit all four to create an unfiltered issue view or retain existing filters. Use `filter_json = \"{}\"` for an unfiltered issue view on update.\n\n" +
 			"```terraform\n" +
 			"resource \"linear_custom_view\" \"in_review\" {\n" +
 			"  name    = \"In Review\"\n" +
@@ -210,10 +250,10 @@ func customViewSchema() schema.Schema {
 				PlanModifiers:       keepString(),
 			},
 			"shared": schema.BoolAttribute{
-				MarkdownDescription: "Whether the view is visible to the whole workspace rather than only its owner.",
+				MarkdownDescription: "Whether the view is visible to people who can access its scope. Defaults to false on create. Omit to keep the current setting.",
 				Optional:            true,
 				Computed:            true,
-				Default:             booldefault.StaticBool(false),
+				PlanModifiers:       keepBool(),
 			},
 			"model_name": schema.StringAttribute{
 				MarkdownDescription: "What the view lists, derived by Linear from whichever filter is set — " +
@@ -228,16 +268,18 @@ func customViewSchema() schema.Schema {
 			"project_id": schema.StringAttribute{
 				MarkdownDescription: "UUID of the project the view is scoped to. **Write-only**: Linear exposes a " +
 					"view's projects as a connection rather than as this id, so drift in this attribute cannot " +
-					"be detected.",
-				Optional: true,
+					"be detected. Changing or removing this create-only scope replaces the view.",
+				Optional:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"initiative_id": schema.StringAttribute{
 				MarkdownDescription: "UUID of the initiative the view is scoped to. **Write-only**, for the same " +
-					"reason as `project_id`.",
-				Optional: true,
+					"reason as `project_id`. Changing or removing this create-only scope replaces the view.",
+				Optional:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"owner_id": schema.StringAttribute{
-				MarkdownDescription: "UUID of the user who owns the view. Defaults to whoever the API key belongs to.",
+				MarkdownDescription: "UUID of the user who owns the view. Creation requires the current user. Transferring a personal view can remove your access.",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers:       keepString(),

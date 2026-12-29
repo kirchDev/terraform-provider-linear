@@ -30,6 +30,7 @@ output "started_states" {
 
 ### Optional
 
+- `include_archived` (Boolean) Include archived records. Defaults to `false`.
 - `team_id` (String) UUID of the team to list states for. Leave unset to list every state in the workspace.
 
 ### Read-Only
@@ -41,9 +42,11 @@ output "started_states" {
 
 Read-Only:
 
+- `archived_at` (String) When this record was archived, if applicable.
 - `color` (String) Colour of the state as a hex string.
 - `description` (String) Description of the state.
 - `id` (String) UUID of the workflow state.
+- `inherited_from_id` (String) UUID of the source record when this setting was inherited.
 - `name` (String) Name of the state.
 - `position` (Number) Sort position of the state within its category.
 - `team_id` (String) UUID of the team the state belongs to.

@@ -4,8 +4,8 @@ page_title: "linear_custom_view Resource - linear"
 subcategory: ""
 description: |-
   Manages a Linear custom view — a saved, filtered list of issues, projects, initiatives or feed items.
-  The filter goes through as a JSON object rather than typed HCL. Linear's IssueFilter alone has 122 top-level fields and nests arbitrarily, and the server normalises what it stores, so a typed schema would freeze against a moving API and a plain string would report drift on every plan. The *_json attributes are compared semantically instead.
-  Set exactly one of filter_json, project_filter_json, initiative_filter_json or feed_item_filter_json — which one decides what the view lists.
+  The filter goes through as a JSON object rather than typed HCL. Linear's IssueFilter has many top-level fields and nests arbitrarily, and the server normalises what it stores, so a typed schema would freeze against a moving API and a plain string would report drift on every plan. The *_json attributes are compared semantically instead.
+  Set at most one of filter_json, project_filter_json, initiative_filter_json or feed_item_filter_json. Changing the filter category removes competing filters. Omit all four to create an unfiltered issue view or retain existing filters. Use filter_json = "{}" for an unfiltered issue view on update.
   
   resource "linear_custom_view" "in_review" {
     name    = "In Review"
@@ -23,9 +23,9 @@ description: |-
 
 Manages a Linear custom view — a saved, filtered list of issues, projects, initiatives or feed items.
 
-The filter goes through as a JSON object rather than typed HCL. Linear's `IssueFilter` alone has 122 top-level fields and nests arbitrarily, and the server normalises what it stores, so a typed schema would freeze against a moving API and a plain string would report drift on every plan. The `*_json` attributes are compared semantically instead.
+The filter goes through as a JSON object rather than typed HCL. Linear's `IssueFilter` has many top-level fields and nests arbitrarily, and the server normalises what it stores, so a typed schema would freeze against a moving API and a plain string would report drift on every plan. The `*_json` attributes are compared semantically instead.
 
-Set exactly one of `filter_json`, `project_filter_json`, `initiative_filter_json` or `feed_item_filter_json` — which one decides what the view lists.
+Set at most one of `filter_json`, `project_filter_json`, `initiative_filter_json` or `feed_item_filter_json`. Changing the filter category removes competing filters. Omit all four to create an unfiltered issue view or retain existing filters. Use `filter_json = "{}"` for an unfiltered issue view on update.
 
 ```terraform
 resource "linear_custom_view" "in_review" {
@@ -58,8 +58,7 @@ resource "linear_custom_view" "in_review" {
   })
 }
 
-# Set a different filter to make it a project, initiative or feed view — exactly
-# one of the four may be set.
+# Use at most one filter. Omit all filters to create an unfiltered issue view.
 resource "linear_custom_view" "active_projects" {
   name   = "Active projects"
   shared = true
@@ -85,11 +84,11 @@ resource "linear_custom_view" "active_projects" {
 - `filter_json` (String) Issue filter as a JSON object, e.g. `jsonencode({ state = { type = { eq = "started" } } })`. Compared semantically, so Linear's server-side normalisation is not reported as drift.
 - `icon` (String) Icon of the view.
 - `initiative_filter_json` (String) Initiative filter as a JSON object. Makes this an initiative view.
-- `initiative_id` (String) UUID of the initiative the view is scoped to. **Write-only**, for the same reason as `project_id`.
-- `owner_id` (String) UUID of the user who owns the view. Defaults to whoever the API key belongs to.
+- `initiative_id` (String) UUID of the initiative the view is scoped to. **Write-only**, for the same reason as `project_id`. Changing or removing this create-only scope replaces the view.
+- `owner_id` (String) UUID of the user who owns the view. Creation requires the current user. Transferring a personal view can remove your access.
 - `project_filter_json` (String) Project filter as a JSON object. Makes this a project view.
-- `project_id` (String) UUID of the project the view is scoped to. **Write-only**: Linear exposes a view's projects as a connection rather than as this id, so drift in this attribute cannot be detected.
-- `shared` (Boolean) Whether the view is visible to the whole workspace rather than only its owner.
+- `project_id` (String) UUID of the project the view is scoped to. **Write-only**: Linear exposes a view's projects as a connection rather than as this id, so drift in this attribute cannot be detected. Changing or removing this create-only scope replaces the view.
+- `shared` (Boolean) Whether the view is visible to people who can access its scope. Defaults to false on create. Omit to keep the current setting.
 - `team_id` (String) UUID of the team the view is scoped to. Leave unset for a workspace-wide view.
 
 ### Read-Only

@@ -4,7 +4,7 @@ page_title: "linear_view_preferences Resource - linear"
 subcategory: ""
 description: |-
   Manages the workspace-wide display preferences of a Linear custom view — its layout, grouping, ordering and which columns are shown.
-  The preferences object has over 250 fields whose set follows what Linear's UI offers, so it goes through as JSON rather than typed HCL. Only the keys the configuration sets are read back, so drift is reported for the preferences under management and no others.
+  The preferences object has over 250 fields whose set follows what Linear's UI offers, so it goes through as JSON rather than typed HCL. Only the keys the configuration sets are read back, so drift is reported for the preferences under management and no others. Updates and destroy preserve other display overrides. Changing display settings requires GraphQL introspection so Linear’s full replacement input includes those overrides. Destroy deletes the record only when no other overrides remain. This can also clear insight defaults that Linear does not return. Import existing preferences using the custom view UUID before applying. Linear would otherwise replace the record.
   
   resource "linear_view_preferences" "in_review" {
     custom_view_id = linear_custom_view.in_review.id
@@ -22,7 +22,7 @@ description: |-
 
 Manages the workspace-wide display preferences of a Linear custom view — its layout, grouping, ordering and which columns are shown.
 
-The preferences object has over 250 fields whose set follows what Linear's UI offers, so it goes through as JSON rather than typed HCL. Only the keys the configuration sets are read back, so drift is reported for the preferences under management and no others.
+The preferences object has over 250 fields whose set follows what Linear's UI offers, so it goes through as JSON rather than typed HCL. Only the keys the configuration sets are read back, so drift is reported for the preferences under management and no others. Updates and destroy preserve other display overrides. Changing display settings requires GraphQL introspection so Linear’s full replacement input includes those overrides. Destroy deletes the record only when no other overrides remain. This can also clear insight defaults that Linear does not return. Import existing preferences using the custom view UUID before applying. Linear would otherwise replace the record.
 
 ```terraform
 resource "linear_view_preferences" "in_review" {
@@ -61,8 +61,12 @@ resource "linear_view_preferences" "in_review" {
 ### Required
 
 - `custom_view_id` (String) UUID of the `linear_custom_view` these preferences belong to. Changing it replaces the resource — Linear's `viewPreferencesUpdate` only takes the preferences themselves.
-- `preferences_json` (String) Display preferences as a JSON object, e.g. `jsonencode({ layout = "board", issueGrouping = "assignee" })`. Keys are Linear's own `ViewPreferencesValues` field names. Compared semantically.
+- `preferences_json` (String) Display preferences as a JSON object, e.g. `jsonencode({ layout = "board", issueGrouping = "assignee" })`. Keys are Linear's own `ViewPreferencesValues` field names. Label group columns are arrays of `{ id, active }` objects. Use `groupOrderingMode` and `timelineZoomScale` for current grouping and zoom settings. Compared semantically.
 - `view_type` (String) Which Linear view surface the preferences apply to, e.g. `customView`, `board`, `project`, `cycle`. Changing it replaces the resource.
+
+### Optional
+
+- `insights_json` (String) **Write-only** default insight parameters as a JSON object. Linear does not return these settings. Removing the argument leaves the existing values in place.
 
 ### Read-Only
 

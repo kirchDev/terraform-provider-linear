@@ -15,8 +15,9 @@ import (
 // banding requests get weighed against. Like statuses they are workspace-wide
 // and need Linear Customers enabled.
 var customerTierEntity = entity{
-	name:   "customerTier",
-	fields: `id name displayName description color position`,
+	payloadField: "tier",
+	name:         "customerTier",
+	fields:       `id name displayName description color position`,
 }
 
 // NewCustomerTierResource returns a new linear_customer_tier resource.

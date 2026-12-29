@@ -1,8 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -19,13 +24,75 @@ var templateEntity = entity{
 
 // NewTemplateResource returns a new linear_template resource.
 func NewTemplateResource() resource.Resource {
-	return &standardResource{
+	return &templateResource{&standardResource{
 		entity:   templateEntity,
 		typeName: "template",
 		kind:     "template",
 		schema:   templateSchema,
 		newModel: func() crudModel { return &templateModel{} },
+	}}
+}
+
+type templateResource struct{ *standardResource }
+
+// Release note templates are attached to a pipeline instead of a team. The
+// pipeline may be omitted on an imported template without losing its scope.
+func (r *templateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
 	}
+	var config, prior templateModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	}
+	if resp.Diagnostics.HasError() || config.Type.IsUnknown() {
+		return
+	}
+	if config.Type.ValueString() == "releaseNote" {
+		if !config.TeamID.IsNull() && !config.TeamID.IsUnknown() {
+			resp.Diagnostics.AddAttributeError(path.Root("team_id"), "Invalid release note template", "Release note templates belong to a pipeline. Omit team_id.")
+		}
+		if !config.PipelineID.IsUnknown() && config.PipelineID.ValueString() == "" && (!config.PipelineID.IsNull() || prior.PipelineID.ValueString() == "") {
+			resp.Diagnostics.AddAttributeError(path.Root("pipeline_id"), "Missing template pipeline", "Set pipeline_id for a release note template.")
+		}
+		return
+	}
+	if !config.PipelineID.IsNull() && !config.PipelineID.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(path.Root("pipeline_id"), "Unexpected template pipeline", "Only release note templates can set pipeline_id.")
+	} else if !prior.PipelineID.IsNull() && config.PipelineID.IsNull() {
+		// Changing type replaces the template. Do not copy its former
+		// pipeline into the create input of the replacement.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("pipeline_id"), types.StringNull())...)
+	}
+}
+
+// Linear accepts an object or a JSON-encoded string and can return the
+// encoded form even when the request contained the object itself.
+func templateObject(raw json.RawMessage) (jsontypes.Normalized, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return jsontypes.NewNormalizedNull(), fmt.Errorf("invalid encoded template")
+		}
+		raw = json.RawMessage(value)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
+		return jsontypes.NewNormalizedNull(), fmt.Errorf("expected a template JSON object or a string encoding one")
+	}
+	return jsonAttr(raw), nil
+}
+
+func (m *templateModel) validate(_ context.Context) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if !m.TemplateJSON.IsUnknown() && !m.TemplateJSON.IsNull() {
+		if _, err := templateObject(json.RawMessage(m.TemplateJSON.ValueString())); err != nil {
+			diags.AddAttributeError(path.Root("template_json"), "Invalid template data", err.Error())
+		}
+	}
+	return diags
 }
 
 type templateAttributes struct {
@@ -56,7 +123,7 @@ type templateModel struct {
 
 func (m *templateModel) id() string { return m.ID.ValueString() }
 
-func (m *templateModel) decode(_ context.Context, raw json.RawMessage) error {
+func (m *templateModel) decode(ctx context.Context, raw json.RawMessage) error {
 	var a templateAttributes
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return err
@@ -70,7 +137,15 @@ func (m *templateModel) decode(_ context.Context, raw json.RawMessage) error {
 	m.SortOrder = types.Float64Value(a.SortOrder)
 	m.TeamID = refID(a.Team)
 	m.PipelineID = refID(a.Pipeline)
-	m.TemplateJSON = jsonAttr(a.TemplateData)
+	body, err := templateObject(a.TemplateData)
+	if err != nil {
+		return err
+	}
+	// Keep an older encoded state representation if the object is unchanged.
+	current, err := templateObject(json.RawMessage(m.TemplateJSON.ValueString()))
+	if err != nil || !sameDocument(ctx, current.StringValue, body.StringValue) {
+		m.TemplateJSON = body
+	}
 	return nil
 }
 
@@ -82,10 +157,12 @@ func (m *templateModel) input(_ context.Context, forUpdate bool) map[string]any 
 	putFloat(in, "sortOrder", m.SortOrder, false)
 	// A null teamId on update is what shares a team template across the whole
 	// workspace, so the null goes over explicitly.
-	putString(in, "teamId", m.TeamID, forUpdate)
-	// putJSON only fails on a malformed document, which the jsontypes.Normalized
-	// attribute has already rejected at validate time.
-	_ = putJSON(in, "templateData", m.TemplateJSON, false)
+	if m.Type.ValueString() != "releaseNote" {
+		putString(in, "teamId", m.TeamID, forUpdate)
+	}
+	// Normalize both supported representations before comparing inputs.
+	body, _ := templateObject(json.RawMessage(m.TemplateJSON.ValueString()))
+	_ = putJSON(in, "templateData", body, false)
 	// Neither type nor pipelineId exists on TemplateUpdateInput.
 	if !forUpdate {
 		in["type"] = m.Type.ValueString()
@@ -122,8 +199,8 @@ func templateSchema() schema.Schema {
 				PlanModifiers:       keepString(),
 			},
 			"type": schema.StringAttribute{
-				MarkdownDescription: "Entity the template applies to, e.g. `issue`, `project`, `document` or " +
-					"`releaseNote`. Changing it replaces the template — `templateUpdate` has no `type`.",
+				MarkdownDescription: "Template type. Use `issue`, `project`, `document`, `recurringIssue`, `loop` or " +
+					"`releaseNote`. Loop templates require the feature in the workspace. Changing the type replaces the template.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -157,7 +234,7 @@ func templateSchema() schema.Schema {
 			"template_json": schema.StringAttribute{
 				MarkdownDescription: "Template body as a JSON object — the pre-filled attributes of the target " +
 					"entity, e.g. `jsonencode({ title = \"Incident\", priority = 1 })` for an issue template. " +
-					"Compared semantically, so formatting differences are not drift.",
+					"An update replaces the full object, including nested content. Formatting differences are ignored.",
 				Required:      true,
 				CustomType:    jsontypes.NormalizedType{},
 				PlanModifiers: keepJSON(),

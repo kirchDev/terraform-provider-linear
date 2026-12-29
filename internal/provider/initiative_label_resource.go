@@ -13,7 +13,7 @@ import (
 // label is too.
 var initiativeLabelEntity = entity{
 	name:   "initiativeLabel",
-	fields: `id name color description isGroup parent { id }`,
+	fields: `id name color description isGroup groupType parent { id }`,
 }
 
 // NewInitiativeLabelResource returns a new linear_initiative_label resource.
@@ -33,6 +33,8 @@ type initiativeLabelModel struct {
 	Color       types.String `tfsdk:"color"`
 	Description types.String `tfsdk:"description"`
 	IsGroup     types.Bool   `tfsdk:"is_group"`
+	GroupType   types.String `tfsdk:"group_type"`
+	RetiredAt   types.String `tfsdk:"retired_at"`
 	ParentID    types.String `tfsdk:"parent_id"`
 }
 
@@ -48,19 +50,20 @@ func (m *initiativeLabelModel) decode(_ context.Context, raw json.RawMessage) er
 	m.Color = stringOrNull(a.Color)
 	m.Description = types.StringPointerValue(a.Description)
 	m.IsGroup = types.BoolValue(a.IsGroup)
+	m.GroupType = types.StringPointerValue(a.GroupType)
 	m.ParentID = keepCleared(m.ParentID, refID(a.Parent))
 	return nil
 }
 
-func (m *initiativeLabelModel) input(_ context.Context, forUpdate bool) map[string]any {
+func (m *initiativeLabelModel) input(_ context.Context, _ bool) map[string]any {
 	in := map[string]any{"name": m.Name.ValueString()}
 	// Optional + Computed throughout, so clear=false: an attribute the
 	// configuration omits keeps its live value instead of being nulled.
 	putString(in, "color", m.Color, false)
 	putString(in, "description", m.Description, false)
 	putRef(in, "parentId", m.ParentID)
-	if !forUpdate {
-		putBool(in, "isGroup", m.IsGroup, false)
-	}
+	putString(in, "groupType", m.GroupType, false)
+	putRetirement(in, m.RetiredAt)
+	putBool(in, "isGroup", m.IsGroup, false)
 	return in
 }

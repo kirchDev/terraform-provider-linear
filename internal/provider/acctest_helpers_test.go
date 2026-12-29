@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -25,54 +26,42 @@ import (
 // removed with xDelete(id:) or xArchive(id:), so one handler covers all of them
 // without a per-entity mock.
 
-// queryTypeFields is what `type Query` exposes, copied from Linear's own SDL —
-// `bash scripts/fetch-schema.sh`, then:
-//
-//	awk '/^type Query \{/,/^\}/' .linear-schema.graphql |
-//	  grep -E '^  [a-zA-Z]+(\(|:)' | sed 's/(.*//;s/:.*//'
-//
-// It lives here rather than beside one test because it belongs to no entity: it
-// is the list of doors into the API, and any resource's read may be knocking on
-// one that is not there. Pass it to exposeRoot("query", "Query", …).
-//
-// Read it for what is absent as much as for what is present — there is a `team`
-// and a `teams`, and nothing for a git automation state at all.
+// The public SDK Query fields used by the mock's selection guard.
+// The contract test compares this snapshot with the pinned SDK schema.
 const queryTypeFields = `
-	administrableTeams agentActivities agentActivity agentSession agentSessionSandbox
-	agentSessions agentSkill agentSkills applicationInfo archivedIntegrations
-	archivedTeams attachment attachmentIssue attachmentSources attachments
-	attachmentsForURL auditEntries auditEntryTypes authenticationSessions availableUsers
-	comment comments customView customViewDetailsSuggestion customViewHasSubscribers
-	customViews customer customerNeed customerNeeds customerStatus customerStatuses
-	customerTier customerTiers customers cycle cycles diff document
-	documentContentHistory documentContentHistoryEntries documentContentHistoryTimeline
-	documents emailIntakeAddress emoji emojis entityExternalLink externalUser
-	externalUsers failuresForOauthWebhooks favorite favorites fetchData initiative
-	initiativeFilterSuggestion initiativeLabel initiativeLabels
-	initiativeLeadTeamChangeImpact initiativeRelation initiativeRelations
-	initiativeToProject initiativeToProjects initiativeUpdate initiativeUpdates
-	initiatives integration integrationHasScopes integrationTemplate integrationTemplates
-	integrations integrationsSettings issue issueFigmaFileKeySearch issueFilterSuggestion
+	_dummy administrableTeams agentActivities agentActivity agentSession agentSessions
+	agentSkill agentSkills applicationInfo archivedIntegrations attachment attachmentIssue
+	attachmentSources attachments attachmentsForURL auditEntries auditEntryTypes
+	authenticationSessions availableUsers comment comments customView
+	customViewHasSubscribers customViews customer customerNeed customerNeeds customerStatus
+	customerStatuses customerTier customerTiers customers cycle cycles
+	dependencyPackageMetadata document documentContentHistory documents emailIntakeAddress
+	emailIntakeAddresses emoji emojis entityExternalLink externalUser externalUsers favorite
+	favorites inboxNotifications initiative initiativeFilterSuggestion initiativeLabel
+	initiativeLabels initiativeRelation initiativeRelations initiativeToProject
+	initiativeToProjects initiativeUpdate initiativeUpdates initiatives integration
+	integrationHasScopes integrationTemplate integrationTemplates integrations
+	integrationsSettings issue issueFigmaFileKeySearch issueFilterSuggestion
 	issueImportCheckCSV issueImportCheckSync issueImportJqlCheck issueLabel issueLabels
-	issuePriorityValues issueRelation issueRelations issueRepositorySuggestions
-	issueSearch issueTitleSuggestionFromCustomerRequest issueToRelease issueToReleases
-	issueVcsBranchSearch issues latestReleaseByAccessKey microsoftTeamsChannels
+	issuePriorityValues issueRelation issueRelations issueRepositorySuggestions issueSearch
+	issueTitleSuggestionFromCustomerRequest issueToRelease issueToReleases
+	issueVcsBranchSearch issues jiraProject jiraProjects latestReleaseByAccessKey
 	notification notificationSubscription notificationSubscriptions notifications
-	notificationsUnreadCount oauthApplication oauthApplications organization
-	organizationDomainClaimRequest organizationExists organizationInvite
-	organizationInviteDetails organizationInvites organizationMeta partnerOfferDetails
-	partnerOfferWorkspaces project projectFilterSuggestion projectLabel projectLabels
+	oauthApplication oauthApplicationCodingSessionTrustedSource oauthApplications
+	organization organizationExists organizationInvite organizationInviteDetails
+	organizationInvites project projectFilterSuggestion projectLabel projectLabels
 	projectMilestone projectMilestones projectRelation projectRelations projectStatus
-	projectStatusProjectCount projectStatuses projectUpdate projectUpdates projects
-	pushSubscriptionTest rateLimitStatus recentReleasesByAccessKey release releaseNote
-	releaseNotes releasePipeline releasePipelineByAccessKey releasePipelines
-	releaseSearch releaseStage releaseStages releases roadmap roadmapToProject
-	roadmapToProjects roadmaps searchDocuments searchIssues searchProjects semanticSearch
-	slaConfigurations ssoUrlFromEmail team teamMembership teamMemberships teams template
-	templates templatesForIntegration timeSchedule timeSchedules triageResponsibilities
-	triageResponsibility user userSessions userSettings users
-	verifyGitHubEnterpriseServerInstallation viewer webhook webhooks workflowState
-	workflowStates
+	projectStatuses projectUpdate projectUpdates projects pushSubscriptionTest quotas
+	rateLimitStatus recentReleasesByAccessKey release releaseNote releaseNotes
+	releasePipeline releasePipelineByAccessKey releasePipelines releaseSearch releaseStage
+	releaseStages releases roadmap roadmapToProject roadmapToProjects roadmaps
+	searchDocuments searchIssues searchProjects semanticSearch slaConfigurations
+	ssoUrlFromEmail team teamMembership teamMemberships teamPinnedResources
+	teamResourceSections teams template templateSearch templates templatesForIntegration
+	timeSchedule timeSchedules triageResponsibilities triageResponsibility usageAlert
+	usageAlerts usageCreditBalance usageSessions usageSpend user userSessions userSettings
+	userViewPreferences users verifyGitHubEnterpriseServerInstallation viewer webhook
+	webhooks workflowState workflowStates workspacePinnedResources workspaceResourceSections
 `
 
 type linearMock struct {
@@ -206,7 +195,7 @@ func newLinearMock() *linearMock {
 
 func (m *linearMock) server(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(m.handle))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.handle(t, w, r) }))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -216,7 +205,28 @@ type mockRequest struct {
 	Variables map[string]any `json:"variables"`
 }
 
-func (m *linearMock) handle(w http.ResponseWriter, r *http.Request) {
+// check:api validates these exact requests with GraphQL.js. Only the local
+// test endpoints record requests. Credentials and headers are never included.
+func recordMockRequest(t *testing.T, req mockRequest) {
+	t.Helper()
+	dir := os.Getenv("LINEAR_MOCK_CONTRACT_DIR")
+	if dir == "" {
+		return
+	}
+	file, err := os.CreateTemp(dir, "request-*.json")
+	if err != nil {
+		t.Errorf("creating GraphQL fixture: %v", err)
+		return
+	}
+	if err := json.NewEncoder(file).Encode(req); err != nil {
+		t.Errorf("writing GraphQL fixture: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Errorf("closing GraphQL fixture: %v", err)
+	}
+}
+
+func (m *linearMock) handle(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	// Linear takes the API key verbatim; a Bearer prefix would be rejected, and
 	// asserting that here keeps the client honest.
 	if auth := r.Header.Get("Authorization"); auth == "" || strings.HasPrefix(auth, "Bearer ") {
@@ -230,15 +240,15 @@ func (m *linearMock) handle(w http.ResponseWriter, r *http.Request) {
 		m.writeError(w, "InvalidInput", "malformed request body")
 		return
 	}
+	recordMockRequest(t, req)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if message, ok := m.invalidSelection(req.Query); ok {
-		// Deliberately not an EntityNotFoundError: a query the schema rejects has
-		// to reach the practitioner as a failure, not be mistaken for a deleted
-		// resource and silently dropped from state.
-		m.writeError(w, "GRAPHQL_VALIDATION_FAILED", message)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, mockValidationFailure(message))
 		return
 	}
 
@@ -393,54 +403,6 @@ func selectionBlocks(doc, name string) []string {
 	return blocks
 }
 
-// selectedField is one field a selection block asks for.
-type selectedField struct {
-	name string
-	// selection reports whether the field brought a selection set of its own —
-	// `x { … }` rather than a bare `x`. A composite field must; a scalar cannot.
-	selection bool
-}
-
-// selectedFields returns the fields a selection block asks for at its own level.
-// A nested selection contributes its own name only — `parent { id }` selects
-// `parent` on this type and `id` on another one, which this mock does not model.
-func selectedFields(block string) []selectedField {
-	var fields []selectedField
-	for i := 0; i < len(block); {
-		switch c := block[i]; {
-		case c == '{':
-			i = skipBalanced(block, i, '{', '}')
-		case c == '(':
-			i = skipBalanced(block, i, '(', ')')
-		case identStart(c):
-			j := i + 1
-			for j < len(block) && identPart(block[j]) {
-				j++
-			}
-			// Arguments sit between the name and its selection set —
-			// `labels(first: 50) { … }` — so step over them before looking.
-			k := skipSpace(block, j)
-			if k < len(block) && block[k] == '(' {
-				k = skipSpace(block, skipBalanced(block, k, '(', ')'))
-			}
-			fields = append(fields, selectedField{
-				name:      block[i:j],
-				selection: k < len(block) && block[k] == '{',
-			})
-			i = j
-		default:
-			i++
-		}
-	}
-	return fields
-}
-
-func identStart(c byte) bool {
-	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func identPart(c byte) bool { return identStart(c) || (c >= '0' && c <= '9') }
-
 // wholeToken reports whether the run of n bytes at start is a complete
 // identifier, so looking for `team` never matches inside `teamCreate`.
 func wholeToken(s string, start, n int) bool {
@@ -449,30 +411,6 @@ func wholeToken(s string, start, n int) bool {
 	}
 	end := start + n
 	return end >= len(s) || !identPart(s[end])
-}
-
-func skipSpace(s string, i int) int {
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == ',') {
-		i++
-	}
-	return i
-}
-
-// skipBalanced returns the index just past the delimiter closing the one at i.
-func skipBalanced(s string, i int, opener, closer byte) int {
-	depth := 0
-	for ; i < len(s); i++ {
-		switch s[i] {
-		case opener:
-			depth++
-		case closer:
-			depth--
-			if depth == 0 {
-				return i + 1
-			}
-		}
-	}
-	return len(s)
 }
 
 // only returns the single stored entity of a kind. A write-only attribute has
@@ -556,6 +494,21 @@ func (m *linearMock) put(name, id string, fields map[string]any) {
 	m.entities[name][id] = stored
 }
 
+// These payload names come from the public schema, independent of the
+// provider's document builder. An echo of the operation prefix hides mistakes.
+func mockPayloadField(name string) string {
+	switch name {
+	case "customerStatus", "projectStatus":
+		return "status"
+	case "customerTier":
+		return "tier"
+	case "gitAutomationTargetBranch":
+		return "targetBranch"
+	default:
+		return name
+	}
+}
+
 func (m *linearMock) create(w http.ResponseWriter, name string, req mockRequest) {
 	input, _ := req.Variables["input"].(map[string]any)
 
@@ -564,7 +517,7 @@ func (m *linearMock) create(w http.ResponseWriter, name string, req mockRequest)
 
 	stored := m.store(name, id, input, nil)
 	m.writeData(w, map[string]any{
-		name + "Create": map[string]any{"success": true, name: stored},
+		name + "Create": map[string]any{"success": true, mockPayloadField(name): projectedMockFields(req.Query, mockPayloadField(name), stored)},
 	})
 }
 
@@ -588,11 +541,108 @@ func (m *linearMock) update(w http.ResponseWriter, name string, req mockRequest)
 		answer = existing
 	}
 	m.writeData(w, map[string]any{
-		name + "Update": map[string]any{"success": true, name: answer},
+		name + "Update": map[string]any{"success": true, mockPayloadField(name): projectedMockFields(req.Query, mockPayloadField(name), answer)},
 	})
 }
 
 func (m *linearMock) read(w http.ResponseWriter, name string, req mockRequest) {
+	if name == "homeWorkspaceAccess" {
+		m.writeData(w, map[string]any{"viewer": map[string]any{"id": "viewer", "admin": true, "owner": false,
+			"active": true, "organization": m.entities["organization"][""]}})
+		return
+	}
+	if name == "workspacePinnedResources" || name == "workspaceResourceSections" ||
+		name == "teamPinnedResources" || name == "teamResourceSections" {
+		parent, teamID := "", ""
+		if strings.HasPrefix(name, "team") {
+			parent = "team"
+			teamID, _ = req.Variables["teamId"].(string)
+			if teamID == "" {
+				m.writeError(w, "InvalidInput", "missing teamId")
+				return
+			}
+		}
+		if strings.Contains(req.Query, "nodes") || strings.Contains(req.Query, "pageInfo") {
+			m.writeError(w, "InvalidInput", "Home lists are arrays")
+			return
+		}
+		rows := m.page(singularOf(name), parent, teamID)
+		data := map[string]any{name: rows["nodes"]}
+		if strings.Contains(req.Query, "organization { id }") {
+			data["organization"] = m.entities["organization"][""]
+		}
+		m.writeData(w, data)
+		return
+	}
+	if (name == "team" || name == "initiative" || name == "project") && strings.Contains(req.Query, "integrationsSettings {") {
+		id, _ := req.Variables["id"].(string)
+		var settings map[string]any
+		for _, record := range m.entities["integrationsSettings"] {
+			parent, _ := record[name].(map[string]any)
+			if parent["id"] == id && record["contextViewType"] == nil {
+				settings = map[string]any{"team": nil, "project": nil, "initiative": nil, "contextViewType": nil}
+				for key, value := range record {
+					settings[key] = value
+				}
+			}
+		}
+		m.writeData(w, map[string]any{name: map[string]any{"id": id, "integrationsSettings": settings}})
+		return
+	}
+	if name == "viewPreferenceFields" || name == "viewPreferenceFieldsForMerge" {
+		// The contract suite uses the actual SDK field list. Ordinary unit
+		// tests use a small fixture containing both composite fields.
+		var available []struct {
+			Name       string              `json:"name"`
+			Deprecated bool                `json:"deprecated"`
+			Type       preferenceFieldType `json:"type"`
+		}
+		if raw := os.Getenv("LINEAR_MOCK_PREFERENCE_FIELDS"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &available); err != nil {
+				m.writeError(w, "InvalidInput", "invalid preference test fixture")
+				return
+			}
+		}
+		fields := []map[string]any{}
+		if len(available) == 0 {
+			for _, key := range []string{"layout", "issueGrouping", "projectLabelGroupColumns", "initiativeLabelGroupColumns", "timelineZoomScale", "groupOrderingMode"} {
+				typ := preferenceFieldType{Kind: "SCALAR", Name: "String"}
+				switch key {
+				case "projectLabelGroupColumns":
+					typ = preferenceFieldType{Kind: "OBJECT", Name: "ViewPreferencesProjectLabelGroupColumn"}
+				case "initiativeLabelGroupColumns":
+					typ = preferenceFieldType{Kind: "OBJECT", Name: "ViewPreferencesInitiativeLabelGroupColumn"}
+				}
+				fields = append(fields, map[string]any{"name": key, "type": typ})
+			}
+		}
+		for _, field := range available {
+			if !field.Deprecated || req.Variables["includeDeprecated"] == true {
+				fields = append(fields, map[string]any{"name": field.Name, "type": field.Type})
+			}
+		}
+		m.writeData(w, map[string]any{"__type": map[string]any{"fields": fields}})
+		return
+	}
+	if name == "managedViewPreferences" || name == "viewPreferencesForLookup" || name == "viewPreferencesForMerge" {
+		id, _ := req.Variables["id"].(string)
+		var preferences map[string]any
+		for _, record := range m.entities["viewPreferences"] {
+			if record["customViewId"] == id {
+				preferences = map[string]any{"id": record["id"], "type": record["type"], "viewType": record["viewType"]}
+				if selections := selectionBlocks(req.Query, "preferences"); len(selections) > 0 {
+					overrides, _ := record["preferences"].(map[string]any)
+					values := map[string]any{}
+					for _, field := range selectedFields(selections[0]) {
+						values[field.name] = overrides[field.name]
+					}
+					preferences["preferences"] = values
+				}
+			}
+		}
+		m.writeData(w, map[string]any{"customView": map[string]any{"id": id, "organizationViewPreferences": preferences}})
+		return
+	}
 	if m.readConnection(w, req) {
 		return
 	}
@@ -600,12 +650,27 @@ func (m *linearMock) read(w http.ResponseWriter, name string, req mockRequest) {
 	id, _ := req.Variables["id"].(string)
 	stored := m.entities[name][id]
 	if stored == nil {
-		// The trap this provider is built around: a missing entity is an HTTP 200
-		// with errors[], not a 404.
+		// A historical HTTP 200 error is ambiguous between deletion and access loss.
 		m.writeError(w, "EntityNotFoundError", name+" not found")
 		return
 	}
-	m.writeData(w, map[string]any{name: stored})
+	m.writeData(w, map[string]any{name: projectedMockFields(req.Query, name, stored)})
+}
+
+// Only answer fields that the client selected. Returning the whole record
+// would make previously published settings appear to be available even when
+// the request used the current public schema.
+func projectedMockFields(doc, name string, record map[string]any) map[string]any {
+	root, _ := rootBlock(doc)
+	blocks := selectionBlocks(root, name)
+	if len(blocks) == 0 {
+		return nil
+	}
+	out := map[string]any{}
+	for _, field := range selectedFields(blocks[0]) {
+		out[field.name] = record[field.name]
+	}
+	return out
 }
 
 // readConnection answers a collection read out of the stored entities, in the
@@ -645,11 +710,25 @@ func (m *linearMock) readConnection(w http.ResponseWriter, req mockRequest) bool
 	block := blocks[0]
 
 	if selects(block, "nodes") {
+		if field == "administrableTeams" && req.Variables["filter"] != nil {
+			filter, _ := req.Variables["filter"].(map[string]any)
+			ids, _ := filter["id"].(map[string]any)
+			id, _ := ids["eq"].(string)
+			nodes := []map[string]any{}
+			if m.entities["team"][id] != nil {
+				nodes = append(nodes, map[string]any{"id": id})
+			}
+			m.writeData(w, map[string]any{field: map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false}}})
+			return true
+		}
 		m.writeData(w, map[string]any{field: m.page(singularOf(field), "", "")})
 		return true
 	}
 
 	nested := selectedFields(block)
+	if len(nested) == 2 && nested[0].name == "id" {
+		nested = nested[1:]
+	}
 	if len(nested) != 1 {
 		return false
 	}
@@ -661,7 +740,7 @@ func (m *linearMock) readConnection(w http.ResponseWriter, req mockRequest) bool
 
 	parentID, _ := req.Variables["id"].(string)
 	m.writeData(w, map[string]any{
-		field: map[string]any{child: m.page(singularOf(child), field, parentID)},
+		field: map[string]any{"id": parentID, child: m.page(singularOf(child), field, parentID)},
 	})
 	return true
 }
@@ -682,6 +761,16 @@ func (m *linearMock) page(name, parentField, parentID string) map[string]any {
 		stored := m.entities[name][id]
 		if parentField != "" && storedRefID(stored[parentField]) != parentID {
 			continue
+		}
+		if name == "gitAutomationState" {
+			for _, key := range []string{"targetBranch", "state", "archivedAt"} {
+				if _, ok := stored[key]; !ok {
+					stored[key] = nil
+				}
+			}
+			if branch := m.entities["gitAutomationTargetBranch"][storedRefID(stored["targetBranch"])]; branch != nil {
+				stored["targetBranch"] = branch
+			}
 		}
 		nodes = append(nodes, stored)
 	}
@@ -704,7 +793,20 @@ func storedRefID(v any) string {
 
 // singularOf turns a collection field into the name the mock stores its entities
 // under — `teams` → `team`, `gitAutomationStates` → `gitAutomationState`.
-func singularOf(field string) string { return strings.TrimSuffix(field, "s") }
+func singularOf(field string) string {
+	switch field {
+	case "customerStatuses":
+		return "customerStatus"
+	case "projectStatuses":
+		return "projectStatus"
+	case "emailIntakeAddresses":
+		return "emailIntakeAddress"
+	case "triageResponsibilities":
+		return "triageResponsibility"
+	default:
+		return strings.TrimSuffix(field, "s")
+	}
+}
 
 // selects reports whether a selection block asks for a field at its own level.
 func selects(block, name string) bool {
@@ -737,7 +839,26 @@ func (m *linearMock) store(name, id string, input, existing map[string]any) map[
 		stored["id"] = id
 	}
 
+	if name == "emailIntakeAddress" {
+		if existing == nil {
+			stored["address"], stored["emailAddress"], stored["enabled"] = "mock-routing", "mock-routing@example.org", true
+		}
+		if input["templateId"] != nil {
+			delete(stored, "team")
+			delete(stored, "teamId")
+		}
+		if input["teamId"] != nil {
+			delete(stored, "template")
+			delete(stored, "templateId")
+		}
+	}
 	for key, value := range input {
+		if name == "team" && key == "private" {
+			stored["visibility"] = "public"
+			if value == true {
+				stored["visibility"] = "private"
+			}
+		}
 		if value == nil {
 			delete(stored, key)
 			delete(stored, strings.TrimSuffix(key, "Id"))
@@ -769,6 +890,54 @@ func (m *linearMock) store(name, id string, input, existing map[string]any) map[
 		stored[key] = value
 	}
 
+	if name == "customView" {
+		if stored["filterData"] == nil {
+			stored["filterData"] = map[string]any{}
+		}
+		switch {
+		case stored["projectFilterData"] != nil:
+			stored["modelName"] = "Project"
+		case stored["initiativeFilterData"] != nil:
+			stored["modelName"] = "Initiative"
+		case stored["feedItemFilterData"] != nil:
+			stored["modelName"] = "FeedItem"
+		default:
+			stored["modelName"] = "Issue"
+		}
+	}
+	if strings.HasSuffix(name, "ResourceSection") || strings.HasSuffix(name, "PinnedResource") {
+		if stored["sortOrder"] == nil {
+			stored["sortOrder"] = float64(10)
+		}
+		if strings.HasSuffix(name, "ResourceSection") {
+			if stored["isDefault"] == nil {
+				stored["isDefault"] = false
+			}
+		} else {
+			if stored["showAsCard"] == nil {
+				stored["showAsCard"] = false
+			}
+			for _, key := range []string{"document", "entityExternalLink", "section", "cardSortOrder"} {
+				if _, ok := stored[key]; !ok {
+					stored[key] = nil
+				}
+			}
+		}
+	}
+	if name == "releasePipeline" {
+		nodes := []map[string]any{}
+		ids, _ := stored["teamIds"].([]any)
+		for _, team := range ids {
+			nodes = append(nodes, map[string]any{"id": team})
+		}
+		stored["teams"] = map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+	}
+	if name == "team" && stored["visibility"] == nil {
+		stored["visibility"] = "public"
+	}
+	if strings.HasSuffix(name, "Label") && stored["isGroup"] == false {
+		delete(stored, "groupType")
+	}
 	if m.entities[name] == nil {
 		m.entities[name] = map[string]map[string]any{}
 	}
@@ -782,9 +951,18 @@ func (m *linearMock) writeData(w http.ResponseWriter, data map[string]any) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
+// Linear pairs the generic SDK error type with the specific validation
+// code. A rejected selection has no execution path or result data.
+func mockValidationFailure(message string) string {
+	raw, _ := json.Marshal(message)
+	return fmt.Sprintf(`{"errors":[{"message":%s,"locations":[{"line":1,"column":27}],"extensions":{
+		"http":{"status":400,"headers":{}},"code":"GRAPHQL_VALIDATION_FAILED","type":"graphql error","userError":true
+	}}]}`, raw)
+}
+
 func (m *linearMock) writeError(w http.ResponseWriter, typ, message string) {
 	w.Header().Set("Content-Type", "application/json")
-	// Deliberately a 200: this is how Linear reports failures.
+	// Execution errors can arrive with HTTP 200.
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"data": nil,
 		"errors": []map[string]any{{

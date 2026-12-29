@@ -4,14 +4,14 @@ page_title: "linear_git_automation_state Resource - linear"
 subcategory: ""
 description: |-
   Manages one git automation rule of a Linear team: when the given git event fires, linked issues move to the given workflow state.
-  Each Linear GitAutomationState covers exactly one event, so five events means five resources. Combined with linear_git_automation_target_branch this also expresses per-branch overrides — a rule with target_branch_id set applies only to pull requests targeting that branch pattern and overrides the team's default rule for the same event.
+  Each Linear GitAutomationState covers exactly one event, so five events means five resources. Combined with linear_git_automation_target_branch this also expresses per-branch overrides — a rule with target_branch_id set applies only to pull requests targeting that branch pattern and overrides the team's default rule for the same event. Refresh includes archived rules. If the rule is missing, the provider must also confirm that the caller can administer this team before recreating the rule.
 ---
 
 # linear_git_automation_state (Resource)
 
 Manages one git automation rule of a Linear team: when the given git event fires, linked issues move to the given workflow state.
 
-Each Linear `GitAutomationState` covers exactly one event, so five events means five resources. Combined with `linear_git_automation_target_branch` this also expresses per-branch overrides — a rule with `target_branch_id` set applies only to pull requests targeting that branch pattern and overrides the team's default rule for the same event.
+Each Linear `GitAutomationState` covers exactly one event, so five events means five resources. Combined with `linear_git_automation_target_branch` this also expresses per-branch overrides — a rule with `target_branch_id` set applies only to pull requests targeting that branch pattern and overrides the team's default rule for the same event. Refresh includes archived rules. If the rule is missing, the provider must also confirm that the caller can administer this team before recreating the rule.
 
 ## Example Usage
 
@@ -60,6 +60,7 @@ resource "linear_git_automation_state" "merge_to_main" {
 
 ### Read-Only
 
+- `archived_at` (String) Archive timestamp reported by Linear, if any. An archived rule retains its UUID in state. Linear exposes no rule restore mutation.
 - `id` (String) UUID of the automation rule.
 
 ## Import

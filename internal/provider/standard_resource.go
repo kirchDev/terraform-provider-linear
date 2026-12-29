@@ -3,11 +3,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
@@ -69,8 +74,12 @@ type standardResource struct {
 	// readFn replaces the x(id:) read for an entity Linear exposes no root query
 	// for. Such an entity is only reachable through a parent, so this takes the
 	// state model rather than the bare id — the parent's id is in there too. Nil
-	// means the standard read, which is all but one of them.
+	// means the standard read.
 	readFn func(ctx context.Context, c *client.Client, m crudModel) (json.RawMessage, error)
+	// completeFn finishes paginated nested fields on create and refresh.
+	completeFn func(context.Context, *client.Client, json.RawMessage) (json.RawMessage, error)
+	// updateFn is for APIs that require a change in a separate request.
+	updateFn func(context.Context, *client.Client, string, map[string]any) error
 	// deleteMsg overrides the delete diagnostic summary for entities Linear
 	// archives rather than deletes.
 	deleteMsg string
@@ -84,10 +93,37 @@ func (r *standardResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	resp.Schema = r.schema()
 }
 
+// Only models with constraints spanning several attributes need to
+// inspect the whole configuration.
+func (r *standardResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	model := r.newModel()
+	validator, ok := model.(interface {
+		validate(context.Context) diag.Diagnostics
+	})
+	if !ok {
+		return
+	}
+	resp.Diagnostics.Append(req.Config.Get(ctx, model)...)
+	if !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(validator.validate(ctx)...)
+	}
+}
+
 func (r *standardResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if c, ok := resourceClient(req, resp); ok {
 		r.client = c
 	}
+}
+
+func (r *standardResource) decode(ctx context.Context, model crudModel, raw json.RawMessage) error {
+	if r.completeFn != nil {
+		var err error
+		raw, err = r.completeFn(ctx, r.client, raw)
+		if err != nil {
+			return err
+		}
+	}
+	return model.decode(ctx, raw)
 }
 
 func (r *standardResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -98,100 +134,149 @@ func (r *standardResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	var raw json.RawMessage
-	if err := r.entity.create(ctx, r.client, plan.input(ctx, false), nil, &raw); err != nil {
+	var unavailable unavailableFields
+	createInput := plan.input(ctx, false)
+	if err := r.entity.create(ctx, r.client, createInput, nil, &raw); err != nil {
 		resp.Diagnostics.AddError("Unable to create Linear "+r.kind, err.Error())
 		return
 	}
-	if err := plan.decode(ctx, raw); err != nil {
-		resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after create", err.Error())
+
+	// The mutation has already committed. Keep the ID even if a nested
+	// connection fails during decoding or a follow-up read cannot complete.
+	var receipt ref
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
+		resp.Diagnostics.AddError("Missing Linear "+r.kind+" ID", "The create response did not contain a valid ID.")
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), receipt.ID)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// decode overwrote the plan with what the create returned, so the attributes
-	// the create input could not carry have to be re-read from the plan before
-	// the follow-up update sends them.
+	// Inspect the configuration before decoding defaults over it. In particular,
+	// an update-only setting may be absent from the creation response.
 	if m, ok := plan.(createThenUpdate); ok && m.needsUpdateAfterCreate() {
-		id := plan.id()
-		// The create response stands in for prior state here: it is what the entity
-		// looks like at the moment the follow-up runs, so an attribute the create
-		// already landed is not a change. A model of its own rather than the
-		// decoded plan, because a write-only attribute — one Linear accepts and
-		// never returns — must come out of it with no comparison value and so keep
-		// being sent.
 		created := r.newModel()
-		if err := created.decode(ctx, raw); err != nil {
+		if err := r.decode(ctx, created, raw); err != nil {
 			resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after create", err.Error())
 			return
 		}
-		resp.Diagnostics.Append(req.Plan.Get(ctx, plan)...)
-		if resp.Diagnostics.HasError() {
+		if created.id() != receipt.ID {
+			resp.Diagnostics.AddError("Unexpected Linear "+r.kind+" ID", "The decoded ID differs from the create response.")
 			return
 		}
-		// Nothing left means nothing to send: raw still holds the create response,
-		// which is what the entity looks like, so the decode below is the whole
-		// remaining job.
-		if in := changedInput(plan.input(ctx, true), created.input(ctx, true)); len(in) > 0 {
-			if err := r.entity.update(ctx, r.client, id, in, nil); err != nil {
+		// Avoid replaying an input already sent to Create, including settings
+		// Linear never includes in a response.
+		in := changedInput(plan.input(ctx, true), created.input(ctx, true))
+		in = changedInput(in, createInput)
+		if len(in) > 0 {
+			// Preserve the created ID if the follow-up fails.
+			resp.Diagnostics.Append(resp.State.Set(ctx, created)...)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			if err := r.update(ctx, created.id(), in); err != nil {
 				resp.Diagnostics.AddError("Unable to apply Linear "+r.kind+" settings after create", err.Error())
 				return
 			}
-			// The same read-back Update runs, for the same reason: this is an
-			// xUpdate like any other and its answer lags the write just as
-			// readily. It goes through `created` rather than `plan`, because the
-			// plan this far into a create still carries the id as unknown.
-			got, err := r.read(ctx, created)
+			var err error
+			raw, unavailable, err = r.read(ctx, created, &resp.Diagnostics)
 			if err != nil {
 				resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after create", err.Error())
 				return
 			}
-			raw = got
-		}
-		if err := plan.decode(ctx, raw); err != nil {
-			resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after create", err.Error())
-			return
 		}
 	}
-
+	if err := r.decode(ctx, plan, raw); err != nil {
+		resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after create", err.Error())
+		return
+	}
+	if plan.id() != receipt.ID {
+		resp.Diagnostics.AddError("Unexpected Linear "+r.kind+" ID", "The read-back ID differs from the create response.")
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	if resp.Private != nil {
+		unavailable.save(ctx, resp.Private, &resp.Diagnostics)
+	}
 }
 
 func (r *standardResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	resp.State = req.State
 	state := r.newModel()
 	resp.Diagnostics.Append(req.State.Get(ctx, state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	raw, err := r.read(ctx, state)
-	if err != nil {
-		// Linear reports a missing entity as EntityNotFoundError inside an HTTP
-		// 200. Dropping it from state here is what keeps the next plan from dying
-		// at refresh.
-		if client.NotFound(err) {
-			resp.State.RemoveResource(ctx)
+	unavailable := r.refresh(ctx, state, true, &resp.State, &resp.Diagnostics)
+	if resp.Private != nil {
+		unavailable.save(ctx, resp.Private, &resp.Diagnostics)
+	}
+}
+
+// An object can exist without a public path to read it, such as a target
+// branch before its first rule. Preserve a known ID and report that limitation.
+type unobservableError struct{ reason string }
+
+func (e *unobservableError) Error() string { return e.reason }
+
+func (r *standardResource) refresh(ctx context.Context, model crudModel, allowRemoval bool, state *tfsdk.State, diags *diag.Diagnostics) unavailableFields {
+	return r.refreshFields(ctx, model, legacyFields(model), allowRemoval, state, diags)
+}
+
+func (r *standardResource) refreshFields(ctx context.Context, model crudModel, extra string, allowRemoval bool, state *tfsdk.State, diags *diag.Diagnostics) (unavailable unavailableFields) {
+	raw, unavailable, err := r.readFields(ctx, model, extra, diags)
+	var unobservable *unobservableError
+	switch {
+	case allowRemoval && errors.Is(err, errConfirmedAbsent):
+		state.RemoveResource(ctx)
+		return
+	case errors.As(err, &unobservable):
+		diags.AddWarning("Unable to verify Linear "+r.kind, unobservable.Error())
+	case err != nil:
+		diags.AddError("Unable to read Linear "+r.kind, err.Error())
+		return
+	default:
+		id := model.id()
+		if err := r.decode(ctx, model, raw); err != nil {
+			diags.AddError("Unable to read Linear "+r.kind, err.Error())
 			return
 		}
-		resp.Diagnostics.AddError("Unable to read Linear "+r.kind, err.Error())
-		return
+		if model.id() == "" || !strings.EqualFold(model.id(), id) {
+			diags.AddError("Unexpected Linear "+r.kind+" ID", fmt.Sprintf("Expected %q, got %q.", id, model.id()))
+			return
+		}
 	}
-	if err := state.decode(ctx, raw); err != nil {
-		resp.Diagnostics.AddError("Unable to read Linear "+r.kind, err.Error())
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
+	diags.Append(state.Set(ctx, model)...)
+	return unavailable
 }
 
 // read fetches the entity behind a state model — through readFn where the entity
 // has one, and through the top-level x(id:) query otherwise.
-func (r *standardResource) read(ctx context.Context, state crudModel) (json.RawMessage, error) {
+func (r *standardResource) read(ctx context.Context, state crudModel, diags *diag.Diagnostics) (json.RawMessage, unavailableFields, error) {
+	return r.readFields(ctx, state, legacyFields(state), diags)
+}
+
+func (r *standardResource) readFields(ctx context.Context, state crudModel, extra string, diags *diag.Diagnostics) (json.RawMessage, unavailableFields, error) {
 	if r.readFn != nil {
-		return r.readFn(ctx, r.client, state)
+		raw, err := r.readFn(ctx, r.client, state)
+		return raw, "", err
 	}
-	var raw json.RawMessage
-	if err := r.entity.read(ctx, r.client, state.id(), &raw); err != nil {
-		return nil, err
+	return readCompatible(r.client, r.entity.fields, extra, func(fields string) (json.RawMessage, error) {
+		e := r.entity
+		e.fields = fields
+		var raw json.RawMessage
+		err := e.read(ctx, r.client, state.id(), &raw)
+		return raw, err
+	}, diags)
+}
+
+func (r *standardResource) update(ctx context.Context, id string, in map[string]any) error {
+	if r.updateFn != nil {
+		return r.updateFn(ctx, r.client, id, in)
 	}
-	return raw, nil
+	return r.entity.update(ctx, r.client, id, in, nil)
 }
 
 func (r *standardResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -203,6 +288,10 @@ func (r *standardResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	extra := updateLegacyFields(ctx, req.Private, prior, plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	in := changedInput(plan.input(ctx, true), prior.input(ctx, true))
 
 	// Nothing moved that the mutation could carry — a write-only attribute
@@ -212,7 +301,7 @@ func (r *standardResource) Update(ctx context.Context, req resource.UpdateReques
 	if len(in) > 0 {
 		// The mutation answers with the entity and that answer is deliberately
 		// discarded: see the read below.
-		if err := r.entity.update(ctx, r.client, plan.id(), in, nil); err != nil {
+		if err := r.update(ctx, plan.id(), in); err != nil {
 			resp.Diagnostics.AddError("Unable to update Linear "+r.kind, err.Error())
 			return
 		}
@@ -227,16 +316,10 @@ func (r *standardResource) Update(ctx context.Context, req resource.UpdateReques
 	// inconsistent result after apply" — on a change that in fact landed, so the
 	// write is done and the state write is the only thing lost. One extra query
 	// per update is what it costs to have state hold what is live either way.
-	raw, err := r.read(ctx, plan)
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after update", err.Error())
-		return
+	unavailable := r.refreshFields(ctx, plan, extra, false, &resp.State, &resp.Diagnostics)
+	if resp.Private != nil {
+		unavailable.save(ctx, resp.Private, &resp.Diagnostics)
 	}
-	if err := plan.decode(ctx, raw); err != nil {
-		resp.Diagnostics.AddError("Unable to read Linear "+r.kind+" after update", err.Error())
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
 func (r *standardResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

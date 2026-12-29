@@ -29,14 +29,39 @@ output "workspace" {
 
 ### Read-Only
 
+- `ai_discussion_summaries_enabled` (Boolean) Whether AI summaries for discussions are enabled.
+- `ai_thread_summaries_enabled` (Boolean) Whether AI summaries for comment threads are enabled.
 - `created_issue_count` (Number) How many issues have been created in the workspace.
+- `customer_count` (Number) Number of customers in this workspace.
 - `customers_enabled` (Boolean) Whether Linear Customers is enabled — the prerequisite for `linear_customer_status` and `linear_customer_tier`.
+- `default_feed_summary_schedule` (String) Default feed summary schedule.
+- `default_home_view` (String) Default view shown on opening the workspace.
+- `default_home_view_target_id` (String) UUID of the workspace’s default home view target.
+- `feed_enabled` (Boolean) Whether this workspace uses the feed.
+- `fiscal_year_start_month` (Number) First month of the workspace fiscal year, as returned by Linear.
+- `git_branch_format` (String) Format used when suggesting branch names.
+- `git_linkback_descriptions_enabled` (Boolean) Whether Linear writes linkbacks in pull request descriptions.
+- `git_linkback_messages_enabled` (Boolean) Whether Linear writes linkback messages on linked pull requests.
+- `git_public_linkback_messages_enabled` (Boolean) Whether Linear writes linkback messages in public repositories.
+- `hipaa_compliance_enabled` (Boolean) Whether Linear reports HIPAA compliance mode as enabled.
 - `id` (String) UUID of the workspace.
+- `initiative_update_reminder_frequency_in_weeks` (Number) Interval between initiative update reminders, in weeks.
+- `initiative_update_reminders_day` (String) Day chosen for initiative update reminders.
+- `initiative_update_reminders_hour` (Number) Hour chosen for initiative update reminders.
 - `logo_url` (String) URL of the workspace logo.
 - `name` (String) Display name of the workspace.
+- `project_update_reminder_frequency_in_weeks` (Number) Interval between project update reminders, in weeks.
+- `project_update_reminders_day` (String) Day chosen for project update reminders.
+- `project_update_reminders_hour` (Number) Hour chosen for project update reminders.
+- `pull_request_issue_mode` (String) How linked pull requests create issues.
+- `pull_request_tour_enabled` (Boolean) Whether the pull request tour is enabled.
+- `release_channel` (String) Release channel used by the workspace.
 - `releases_enabled` (Boolean) Whether releases are enabled — the prerequisite for `linear_release_pipeline`.
 - `roadmap_enabled` (Boolean) Whether Initiatives are enabled. Linear renamed the feature to Initiatives; its API still calls the field `roadmapEnabled`, the name it shipped under.
 - `saml_enabled` (Boolean) Whether SAML single sign-on is enabled.
 - `scim_enabled` (Boolean) Whether SCIM user provisioning is enabled.
+- `slack_project_channel_integration_id` (String) UUID of the integration used to create Slack channels for projects.
+- `slack_project_channel_prefix` (String) Default prefix of Slack channels for projects.
+- `suggested_branch_name_enabled` (Boolean) Whether Linear suggests branch names.
 - `url_key` (String) URL slug of the workspace — the `<key>` in `linear.app/<key>`.
 - `user_count` (Number) How many users the workspace has.

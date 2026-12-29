@@ -1,5 +1,7 @@
-data "linear_teams" "all" {}
+data "linear_teams" "all" {
+  include_archived = true
+}
 
 output "team_keys" {
-  value = [for t in data.linear_teams.all.teams : t.key]
+  value = [for team in data.linear_teams.all.teams : team.key]
 }

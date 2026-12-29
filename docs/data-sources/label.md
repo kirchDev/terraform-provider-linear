@@ -35,8 +35,12 @@ data "linear_label" "flaky" {
 
 ### Read-Only
 
+- `archived_at` (String) When this record was archived, if applicable.
 - `color` (String) Colour of the label as a hex string.
+- `creator_id` (String) UUID of the user who created the record.
 - `description` (String) Description of the label.
 - `group_type` (String) Selection mode of a label group, `singleSelect` or `multiSelect`. Null for a regular label, and for a group created before Linear had the setting.
+- `inherited_from_id` (String) UUID of the source record when this setting was inherited.
 - `is_group` (Boolean) Whether the label is a group other labels nest under.
 - `parent_id` (String) UUID of the parent label group.
+- `retired_by_id` (String) UUID of the member who retired this label, when reported.

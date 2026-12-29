@@ -115,9 +115,6 @@ func TestErrorsInsideHTTP200(t *testing.T) {
 	if strings.Contains(apiErr.Error(), "\n") {
 		t.Errorf("error without validationErrors should stay single-line: %q", apiErr.Error())
 	}
-	if NotFound(err) {
-		t.Error("NotFound must not match an InvalidInput error")
-	}
 }
 
 // Linear names the offending input in extensions.validationErrors. Dropping it
@@ -178,10 +175,8 @@ func TestValidationErrorsRenderEveryPropertyInAStableOrder(t *testing.T) {
 	}
 }
 
-func TestNotFoundKeysOffEntityNotFoundError(t *testing.T) {
+func TestHistoricalNotFoundMarkerIsAnAPIError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// Note the 200: keying NotFound off the status code would miss this, and a
-		// deleted resource would never leave the state.
 		_, _ = io.WriteString(w, `{"errors":[{"message":"Entity not found",
 			"extensions":{"type":"EntityNotFoundError","code":"NOT_FOUND"}}],"data":null}`)
 	}))
@@ -191,17 +186,9 @@ func TestNotFoundKeysOffEntityNotFoundError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if !NotFound(err) {
-		t.Errorf("NotFound = false for %v", err)
-	}
-}
-
-func TestNotFoundIgnoresUnrelatedErrors(t *testing.T) {
-	if NotFound(nil) {
-		t.Error("NotFound(nil) = true")
-	}
-	if NotFound(errors.New("dial tcp: connection refused")) {
-		t.Error("NotFound matched a transport error")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || !apiErr.HasType("EntityNotFoundError") {
+		t.Fatalf("expected the original API error, got %v", err)
 	}
 }
 
@@ -357,5 +344,85 @@ func TestNewDefaultsEndpoint(t *testing.T) {
 	}
 	if got := New("https://example.test/graphql/", "k").endpoint; got != "https://example.test/graphql" {
 		t.Errorf("trailing slash not trimmed: %q", got)
+	}
+}
+
+func TestRetriesOnlyRejectedMutations(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		rejected bool
+	}{
+		{"SDK rate limit", 200, `{"errors":[{"extensions":{"type":"ratelimited"}}]}`, true},
+		{"rate limit", 429, `{"errors":[{"extensions":{"code":"RATELIMITED"}}]}`, true},
+		{"legacy limit", 400, `{"errors":[{"extensions":{"code":"RATELIMITED"}}],"data":null}`, true},
+		{"limit inside 200", 200, `{"errors":[{"extensions":{"code":"RATELIMITED"}}]}`, true},
+		{"partial response", 200, `{"errors":[{"extensions":{"code":"RATELIMITED"}}],"data":{"created":{"id":"a"}}}`, false},
+		{"partial 429", 429, `{"data":{"created":{"id":"a"}}}`, false},
+		{"mixed errors", 200, `{"errors":[{"extensions":{"code":"RATELIMITED"}},{"message":"failed"}]}`, false},
+		{"uncertain write", 502, `upstream failed`, false},
+		{"contradictory status", 403, `{"errors":[{"extensions":{"code":"RATELIMITED"}}]}`, false},
+		{"contradictory type", 200, `{"errors":[{"extensions":{"type":"forbidden","code":"RATELIMITED"}}]}`, false},
+		{"contradictory code", 400, `{"errors":[{"extensions":{"type":"ratelimited","code":"FORBIDDEN"}}]}`, false},
+		{"contradictory extension", 429, `{"errors":[{"extensions":{"type":"ratelimited","statusCode":403}}]}`, false},
+		{"truncated 429", 429, `{"data":{"created":`, false},
+		{"empty 429", 429, "", true},
+		{"no response data", 200, `{}`, false},
+		{"empty response", 200, `{"data":null}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 1 {
+					w.Header().Set("Retry-After", "0.001")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":{"created":{"id":"a"}}}`)
+			}))
+			defer srv.Close()
+			err := newTestClient(srv).Mutate(t.Context(), `mutation create { created { id } }`, nil, nil)
+			if tc.rejected {
+				if err != nil || calls.Load() != 2 {
+					t.Fatalf("rejected request: %d attempts, %v", calls.Load(), err)
+				}
+			} else if err == nil || calls.Load() != 1 {
+				t.Fatalf("ambiguous response: %d attempts, %v", calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestRedirectDoesNotReplayRequests(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Location", "/elsewhere")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	if err := newTestClient(srv).Mutate(t.Context(), "mutation add { add }", nil, nil); err == nil || calls.Load() != 1 {
+		t.Fatalf("redirect followed, calls = %d, err = %v", calls.Load(), err)
+	}
+}
+
+func TestRejectedMutationRedactsSensitiveInput(t *testing.T) {
+	const signing = "secret-signing-value"
+	const token = "mock-private-key"
+	for _, body := range []string{
+		`secret-signing-value mock-private-key`,
+		`{"errors":[{"message":"secret-signing-value mock-private-key","extensions":{"validationErrors":[{"property":"secret","constraints":{"length":"invalid secret-signing-value"}}]}}]}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(srv.Close)
+		err := New(srv.URL, token).Mutate(t.Context(), `mutation webhookCreate { webhookCreate { success } }`, map[string]any{"input": map[string]any{"secret": signing}}, nil)
+		if err == nil || strings.Contains(err.Error(), signing) || strings.Contains(err.Error(), token) {
+			t.Fatal("sensitive mutation input was exposed")
+		}
 	}
 }

@@ -43,7 +43,10 @@ import (
 // camp and simply carries keepX(): it cannot change, so its prior value is the
 // only honest plan.
 var derivedFromAnotherAttribute = map[string]string{
+	"linear_team_pinned_resource.effective_section_id":      "Linear assigns a row to the top section after an explicit clear",
+	"linear_workspace_pinned_resource.effective_section_id": "Linear assigns a row to the top section after an explicit clear",
 	"linear_team.key":                     "Linear derives the key from the name when unset",
+	"linear_team.visibility":              "derived from the private flag and parent team boundary",
 	"linear_release_pipeline.slug_id":     "Linear derives the slug from the name when unset",
 	"linear_customer_status.name":         "name and display_name fill in for each other",
 	"linear_customer_status.display_name": "name and display_name fill in for each other",

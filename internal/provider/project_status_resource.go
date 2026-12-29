@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -18,9 +15,10 @@ import (
 // they describe where a project stands. They are workspace-wide, not per team,
 // and Linear archives rather than deletes them.
 var projectStatusEntity = entity{
-	name:       "projectStatus",
-	fields:     `id name description color type position indefinite`,
-	deleteVerb: "Archive",
+	payloadField: "status",
+	name:         "projectStatus",
+	fields:       `id name description color type position indefinite`,
+	deleteVerb:   "Archive",
 }
 
 // NewProjectStatusResource returns a new linear_project_status resource.
@@ -109,12 +107,9 @@ func projectStatusSchema() schema.Schema {
 				Required:            true,
 			},
 			"type": schema.StringAttribute{
-				MarkdownDescription: "Category the status belongs to — one of `backlog`, `planned`, `started`, " +
-					"`paused`, `completed`, `canceled`.",
-				Required: true,
-				Validators: []validator.String{
-					stringvalidator.OneOf("backlog", "planned", "started", "paused", "completed", "canceled"),
-				},
+				MarkdownDescription: "Category of the status. Choose `backlog`, `planned`, `started`, `completed` or `canceled`. Linear still returns `paused` for some older statuses. It can be retained on import but cannot be newly assigned.",
+				Required:            true,
+				PlanModifiers:       []planmodifier.String{assignableStatusType{types: []string{"backlog", "planned", "started", "completed", "canceled"}}},
 			},
 			"position": schema.Float64Attribute{
 				MarkdownDescription: "Sort position of the status within its category.",
@@ -123,9 +118,9 @@ func projectStatusSchema() schema.Schema {
 			"indefinite": schema.BoolAttribute{
 				MarkdownDescription: "Whether a project may sit in this status indefinitely, so Linear does not " +
 					"nag for an update.",
-				Optional: true,
-				Computed: true,
-				Default:  booldefault.StaticBool(false),
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: keepBool(),
 			},
 		},
 	}

@@ -26,9 +26,10 @@ resource "linear_time_schedule" "oncall" {
       user_id   = data.linear_user.alice.id
     },
     {
-      starts_at = "2026-01-12T09:00:00Z"
-      ends_at   = "2026-01-19T09:00:00Z"
-      user_id   = data.linear_user.bob.id
+      starts_at          = "2026-01-12T09:00:00Z"
+      ends_at            = "2026-01-19T09:00:00Z"
+      user_id            = data.linear_user.bob.id
+      overridden_user_id = data.linear_user.alice.id
     },
   ]
 }
@@ -39,13 +40,14 @@ resource "linear_time_schedule" "oncall" {
 
 ### Required
 
-- `entries` (Attributes List) Shifts making up the rota. Sending this replaces every entry — there is no partial update. (see [below for nested schema](#nestedatt--entries))
+- `entries` (Attributes List) Up to 200 non-overlapping shifts. Combine adjacent shifts for the same user and override. A change replaces all entries. An empty list leaves nobody scheduled. (see [below for nested schema](#nestedatt--entries))
 - `name` (String) Name of the schedule.
 
 ### Optional
 
 - `external_id` (String) Identifier of the schedule in the external system it mirrors.
 - `external_url` (String) URL of the schedule in the external system it mirrors.
+- `next_shift_by_user_id_json` (String) Alpha configuration. JSON object keyed by Linear user UUID. Each value describes that user's next on-call shift with `startsAt` and `endsAt`. Compared semantically.
 
 ### Read-Only
 
@@ -61,6 +63,8 @@ Required:
 
 Optional:
 
+- `overridden_user_email` (String) External email or reference for the replaced user when no Linear UUID is available.
+- `overridden_user_id` (String) UUID of the user replaced by this shift override. Linear marks shift overrides as alpha.
 - `user_email` (String) Email of the user on call — useful when the person is not yet a workspace member. Set either this or `user_id`.
 - `user_id` (String) UUID of the user on call. Set either this or `user_email`.
 
