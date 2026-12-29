@@ -1,5 +1,11 @@
 # Changelog
 
+# 0.5.0 (2026-12-29)
+
+## ⚠ BREAKING CHANGES
+
+- **provider:** expand Linear workspace configuration and migrate legacy settings (#94, [1d8a174](https://github.com/kirchdev/terraform-provider-linear/commit/1d8a174c45f77ead2e16f94144a4e2547d59f706))
+
 ## [0.4.1](https://github.com/kirchDev/terraform-provider-linear/compare/v0.4.0...v0.4.1) (2026-12-20)
 
 
