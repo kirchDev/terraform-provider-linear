@@ -73,6 +73,38 @@ resource "linear_view_preferences" "test" {
 	}
 }
 
+func TestAccEmailIntakeDestinationAndEnabled(t *testing.T) {
+	mock := newLinearMock()
+	srv := mock.server(t)
+	config := func(field string) string {
+		return providerConfig(srv.URL) + fmt.Sprintf(`
+resource "linear_email_intake_address" "test" {
+  %s = "00000000-0000-4000-8000-000000000010"
+  enabled = false
+}
+`, field)
+	}
+	const address = "linear_email_intake_address.test"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("team_id"), Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(address, "address", "mock-routing"),
+				resource.TestCheckResourceAttr(address, "email_address", "mock-routing@example.org"),
+				resource.TestCheckResourceAttr(address, "enabled", "false"),
+			)},
+			{Config: config("template_id"), Check: resource.TestCheckNoResourceAttr(address, "team_id")},
+			{Config: config("team_id"), Check: resource.TestCheckNoResourceAttr(address, "template_id")},
+			{Config: config("team_id"), ResourceName: address, ImportState: true, ImportStateVerify: true},
+		},
+	})
+	updates := mock.updateInputs("emailIntakeAddress")
+	if len(updates) != 3 || updates[0]["enabled"] != false || len(updates[0]) != 1 ||
+		len(updates[1]) != 1 || updates[1]["templateId"] == nil || len(updates[2]) != 1 || updates[2]["teamId"] == nil {
+		t.Fatalf("unexpected intake writes: %#v", updates)
+	}
+}
+
 func TestAccViewPreferencesPreserveUIOverrides(t *testing.T) {
 	mock := newLinearMock()
 	srv := mock.server(t)
