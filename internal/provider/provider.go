@@ -134,6 +134,7 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 
 		// People and triage
 		NewTeamMembershipResource,
+		NewUserRoleResource,
 		NewTriageResponsibilityResource,
 		NewTimeScheduleResource,
 
