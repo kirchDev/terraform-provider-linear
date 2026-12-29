@@ -41,13 +41,13 @@
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.7.0",
+    "lint-staged": "^17.7.1",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
-    "taze": "^21.3.0"
+    "taze": "^21.4.0"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.11.2"
+  "packageManager": "pnpm@12.31.0"
 }
