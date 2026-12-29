@@ -4,32 +4,30 @@ page_title: "linear_release_stage Resource - linear"
 subcategory: ""
 description: |-
   Manages a stage of a Linear release pipeline — one step a release passes through.
-  Destroying the resource archives the stage.
+  Continuous pipelines accept only the completed stage. Stages other than started must use their default name and colour. Only started stages can be changed, frozen or archived. Destroy archives a started stage when Linear permits it. For planned, completed and canceled stages, the provider adopts an existing matching default and leaves it in place on destroy. Use linear_release_stages to discover the defaults before applying.
 ---
 
 # linear_release_stage (Resource)
 
 Manages a stage of a Linear release pipeline — one step a release passes through.
 
-Destroying the resource archives the stage.
+Continuous pipelines accept only the completed stage. Stages other than started must use their default name and colour. Only started stages can be changed, frozen or archived. Destroy archives a started stage when Linear permits it. For planned, completed and canceled stages, the provider adopts an existing matching default and leaves it in place on destroy. Use `linear_release_stages` to discover the defaults before applying.
 
 ## Example Usage
 
 ```terraform
+# Continuous pipelines only support the default completed stage.
+resource "linear_release_pipeline" "scheduled" {
+  name = "Scheduled releases"
+  type = "scheduled"
+}
+
 resource "linear_release_stage" "canary" {
-  pipeline_id = linear_release_pipeline.web.id
+  pipeline_id = linear_release_pipeline.scheduled.id
   name        = "Canary"
   color       = "#f2c94c"
   type        = "started"
   position    = 1
-}
-
-resource "linear_release_stage" "production" {
-  pipeline_id = linear_release_pipeline.web.id
-  name        = "Production"
-  color       = "#4cb782"
-  type        = "completed"
-  position    = 2
 }
 ```
 
@@ -46,7 +44,7 @@ resource "linear_release_stage" "production" {
 
 ### Optional
 
-- `frozen` (Boolean) Whether the stage is frozen — no release may move into it.
+- `frozen` (Boolean) Whether sync skips this started stage when no version is supplied. An explicit version can still target it. At least one started stage must remain unfrozen.
 
 ### Read-Only
 

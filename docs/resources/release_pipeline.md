@@ -39,7 +39,8 @@ resource "linear_release_pipeline" "web" {
 
 - `auto_generate_release_notes_on_completion` (Boolean) Whether Linear writes release notes itself when a release completes.
 - `include_path_patterns` (List of String) Repository path patterns a change has to touch to belong to this pipeline, e.g. `["apps/web/**"]`. An empty list includes everything.
-- `is_production` (Boolean) Whether this pipeline ships to production.
+- `is_production` (Boolean) Whether this pipeline ships to production. Defaults to `false` on creation. Omit to keep the current value on imported pipelines.
+- `rollover_issues_on_completion` (Boolean) Move open issues to the next release when a scheduled release completes.
 - `slug_id` (String) URL slug of the pipeline. Linear derives one from the name when unset.
 - `team_ids` (Set of String) UUIDs of the teams shipping through this pipeline.
 - `type` (String) How the pipeline releases — `continuous` ships on merge, `scheduled` ships on a cadence.

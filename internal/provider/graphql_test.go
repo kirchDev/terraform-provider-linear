@@ -11,7 +11,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
@@ -166,6 +170,31 @@ func TestGitAutomationTargetBranchReadAndImport(t *testing.T) {
 		if err == nil || errors.Is(err, errConfirmedAbsent) || errors.As(err, &unavailable) != (team != "") {
 			t.Fatalf("unlinked branch with team %q: %v", team, err)
 		}
+	}
+}
+
+func TestCreateKeepsIDIfPipelinePaginationFails(t *testing.T) {
+	ctx := t.Context()
+	r := NewReleasePipelineResource().(*standardResource)
+	r.client = graphqlServer(t, func(req mockRequest) string {
+		if mockOperationName(req.Query) == "releasePipelineCreate" {
+			return `{"data":{"releasePipelineCreate":{"success":true,"releasePipeline":{"id":"created","teams":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}}}}`
+		}
+		return `{"errors":[{"message":"cannot load next page"}]}`
+	})
+	model := releasePipelineModel{Name: types.StringValue("Pipeline"), Type: types.StringValue("scheduled"), IncludePathPatterns: types.ListNull(types.StringType), TeamIDs: types.SetNull(types.StringType)}
+	plan := tfsdk.Plan{Schema: r.schema()}
+	if diags := plan.Set(ctx, &model); diags.HasError() {
+		t.Fatal(diags)
+	}
+	resp := resource.CreateResponse{State: tfsdk.State{Schema: r.schema(), Raw: tftypes.NewValue(plan.Raw.Type(), nil)}}
+	r.Create(ctx, resource.CreateRequest{Plan: plan}, &resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("ignored pagination failure")
+	}
+	var id types.String
+	if d := resp.State.GetAttribute(ctx, path.Root("id"), &id); d.HasError() || id.ValueString() != "created" {
+		t.Fatalf("lost successful mutation ID: %v, %v, %v", id, d, resp.Diagnostics)
 	}
 }
 
