@@ -18,13 +18,13 @@ import (
 // it is listed: this is the type's surface, not a recommendation.
 const gitAutomationStateTypeFields = `
 	archivedAt branchPattern createdAt event id state{WorkflowState}
-	targetBranch{GitAutomationTargetBranch} team{Team} updatedAt
+	targetBranch{GitAutomationTargetBranch} team{Team!} updatedAt
 `
 
 // gitAutomationStatePayloadFields is what `type GitAutomationStatePayload`
 // exposes — the wrapper every gitAutomationState mutation answers with, and the
 // field the client reaches through to get at what it created or updated.
-const gitAutomationStatePayloadFields = `gitAutomationState{GitAutomationState} lastSyncId success`
+const gitAutomationStatePayloadFields = `gitAutomationState{GitAutomationState!} lastSyncId success`
 
 // The team every rule in this file hangs off. It is seeded rather than created:
 // the configurations here name a team by UUID, and a rule is only reachable

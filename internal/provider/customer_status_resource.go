@@ -16,8 +16,9 @@ import (
 // Customers is enabled for the workspace (`customers_enabled` on
 // linear_workspace_settings).
 var customerStatusEntity = entity{
-	name:   "customerStatus",
-	fields: `id name displayName description color position`,
+	payloadField: "status",
+	name:         "customerStatus",
+	fields:       `id name displayName description color position`,
 }
 
 // NewCustomerStatusResource returns a new linear_customer_status resource.

@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -130,12 +131,11 @@ resource "linear_custom_view" "test" {
 	}
 }
 
-// Destroying the resource has to actually delete it upstream — and a resource
-// deleted outside Terraform has to leave state on the next refresh rather than
-// failing the plan.
-func TestAccCustomView_destroyAndDriftRemoval(t *testing.T) {
+// A temporary loss of visibility must never cause a duplicate create.
+func TestAccCustomViewKeepsStateAfterLookupError(t *testing.T) {
 	mock := newLinearMock()
 	srv := mock.server(t)
+	var original map[string]map[string]any
 
 	const config = `
 resource "linear_custom_view" "test" {
@@ -149,19 +149,24 @@ resource "linear_custom_view" "test" {
 		Steps: []resource.TestStep{
 			{Config: providerConfig(srv.URL) + config},
 			{
-				// Delete it behind Terraform's back. Linear reports the missing
-				// entity as EntityNotFoundError inside an HTTP 200; the refresh has
-				// to read that as "gone" and plan a create, not error out.
 				PreConfig: func() {
 					mock.mu.Lock()
+					defer mock.mu.Unlock()
+					original = mock.entities["customView"]
 					mock.entities["customView"] = map[string]map[string]any{}
-					mock.mu.Unlock()
+				},
+				Config:      providerConfig(srv.URL) + config,
+				ExpectError: regexp.MustCompile("Unable to read Linear custom view"),
+			},
+			{
+				PreConfig: func() {
+					mock.mu.Lock()
+					defer mock.mu.Unlock()
+					mock.entities["customView"] = original
 				},
 				Config: providerConfig(srv.URL) + config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction("linear_custom_view.test", plancheck.ResourceActionCreate),
-					},
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 			},
 		},

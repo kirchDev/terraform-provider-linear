@@ -18,9 +18,10 @@ import (
 // they describe where a project stands. They are workspace-wide, not per team,
 // and Linear archives rather than deletes them.
 var projectStatusEntity = entity{
-	name:       "projectStatus",
-	fields:     `id name description color type position indefinite`,
-	deleteVerb: "Archive",
+	payloadField: "status",
+	name:         "projectStatus",
+	fields:       `id name description color type position indefinite`,
+	deleteVerb:   "Archive",
 }
 
 // NewProjectStatusResource returns a new linear_project_status resource.
