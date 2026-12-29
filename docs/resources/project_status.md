@@ -41,7 +41,7 @@ resource "linear_project_status" "maintained" {
 - `color` (String) Colour of the status indicator as a hex string.
 - `name` (String) Name of the status, e.g. `In Progress`.
 - `position` (Number) Sort position of the status within its category.
-- `type` (String) Category the status belongs to — one of `backlog`, `planned`, `started`, `paused`, `completed`, `canceled`.
+- `type` (String) Category of the status. Choose `backlog`, `planned`, `started`, `completed` or `canceled`. Linear still returns `paused` for some older statuses. It can be retained on import but cannot be newly assigned.
 
 ### Optional
 

@@ -116,6 +116,10 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 	return []func() resource.Resource{
 		// Workspace configuration
 		NewWorkspaceSettingsResource,
+		NewTeamResourceSectionResource,
+		NewWorkspaceResourceSectionResource,
+		NewTeamPinnedResourceResource,
+		NewWorkspacePinnedResourceResource,
 
 		// Labels
 		NewWorkspaceLabelResource,
@@ -134,6 +138,7 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 
 		// People and triage
 		NewTeamMembershipResource,
+		NewUserRoleResource,
 		NewTriageResponsibilityResource,
 		NewTimeScheduleResource,
 
@@ -153,6 +158,7 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 		// Integrations and intake
 		NewWebhookResource,
 		NewIntegrationsSettingsResource,
+		NewIntegrationTemplateResource,
 		NewEmailIntakeAddressResource,
 		NewEmojiResource,
 		NewAgentSkillResource,
@@ -162,12 +168,17 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 func (p *LinearProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewOrganizationDataSource,
+		NewTeamHomeDataSource,
+		NewWorkspaceHomeDataSource,
+		NewEntityExternalLinkDataSource,
 
 		NewTeamDataSource,
 		NewTeamsDataSource,
+		NewAdministrableTeamsDataSource,
 
 		NewUserDataSource,
 		NewUsersDataSource,
+		NewViewerDataSource,
 
 		NewWorkflowStateDataSource,
 		NewWorkflowStatesDataSource,
@@ -177,7 +188,59 @@ func (p *LinearProvider) DataSources(_ context.Context) []func() datasource.Data
 
 		NewCustomViewDataSource,
 		NewCustomViewsDataSource,
+		NewCustomViewSubscriptionStatusDataSource,
+		NewViewPreferencesDataSource,
 
 		NewTemplateDataSource,
+
+		// Configuration lookups and inventories.
+		NewAgentSkillDataSource,
+		NewAgentSkillsDataSource,
+		NewCustomerStatusDataSource,
+		NewCustomerStatusesDataSource,
+		NewCustomerTierDataSource,
+		NewCustomerTiersDataSource,
+		NewProjectStatusDataSource,
+		NewProjectStatusesDataSource,
+		NewProjectLabelDataSource,
+		NewProjectLabelsDataSource,
+		NewInitiativeLabelDataSource,
+		NewInitiativeLabelsDataSource,
+		NewEmailIntakeAddressDataSource,
+		NewEmailIntakeAddressesDataSource,
+		NewEmojiDataSource,
+		NewEmojisDataSource,
+		NewIntegrationDataSource,
+		NewIntegrationsDataSource,
+		NewArchivedIntegrationsDataSource,
+		NewIntegrationScopesDataSource,
+		NewIntegrationTemplateDataSource,
+		NewIntegrationTemplatesDataSource,
+		NewJiraProjectDataSource,
+		NewJiraProjectsDataSource,
+		NewOrganizationInviteDataSource,
+		NewOrganizationInvitesDataSource,
+		NewTeamMembershipDataSource,
+		NewTeamMembershipsDataSource,
+		NewTimeScheduleDataSource,
+		NewTimeSchedulesDataSource,
+		NewTriageResponsibilityDataSource,
+		NewTriageResponsibilitiesDataSource,
+		NewReleasePipelineDataSource,
+		NewReleasePipelinesDataSource,
+		NewReleaseStageDataSource,
+		NewReleaseStagesDataSource,
+		NewWebhookDataSource,
+		NewWebhooksDataSource,
+		NewApplicationInfoDataSource,
+		NewTemplatesDataSource,
+		NewTemplatesForIntegrationDataSource,
+		NewSLAConfigurationsDataSource,
+		NewGitAutomationStatesDataSource,
+		NewLoopsDataSource,
+		NewOrganizationQuotasDataSource,
+		NewAuditEntryTypesDataSource,
+		NewIssuePrioritiesDataSource,
+		NewIntegrationsSettingsDataSource,
 	}
 }

@@ -1,7 +1,6 @@
 resource "linear_email_intake_address" "support" {
-  team_id     = linear_team.support.id
-  type        = "team"
-  template_id = linear_template.incident.id
+  team_id = linear_team.support.id
+  type    = "team"
 
   replies_enabled = true
   reopen_on_reply = true

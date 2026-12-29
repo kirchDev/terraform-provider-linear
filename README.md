@@ -26,10 +26,10 @@ resource "linear_custom_view" "in_review" {
 }
 ```
 
-Teams, labels, workflow states, views and git automation declared in HCL and reconciled by OpenTofu — not clicked together in the Linear UI. **Scope is workspace configuration, not issue content.**
+Declare workspace settings, teams, workflows and shared views in HCL. OpenTofu or Terraform can then show how the configuration differs from Linear.
 
 > [!IMPORTANT]
-> **Pre-1.0 / beta.** Every resource and data source below is implemented and covered by acceptance tests against a GraphQL mock, but **nothing has been verified against a live workspace yet** — which fields Linear really accepts, and what its actual defaults are, is still unconfirmed. Pin an exact version and test before relying on it.
+> **Pre-1.0 / beta.** The contract suite checks mock requests against the [published Linear SDK schema](https://github.com/linear/linear/blob/aacef3137086c3c57fd854227919e997e58f62dc/packages/sdk/src/schema.graphql). It cannot verify plan entitlements, workspace permissions or live defaults. Read the [migration guide](MIGRATION.md) and review the plan before upgrading.
 
 ## 📦 Install & run
 
@@ -38,14 +38,13 @@ terraform {
   required_providers {
     linear = {
       source  = "kirchdev/linear"
-      version = "~> 0.1"
+      version = "0.4.1"
     }
   }
 }
 
-provider "linear" {
-  token = var.linear_token # or set LINEAR_TOKEN
-}
+# Supply LINEAR_TOKEN through the environment.
+provider "linear" {}
 
 resource "linear_team" "eng" {
   name = "Engineering"
@@ -54,43 +53,32 @@ resource "linear_team" "eng" {
 ```
 
 ```bash
-export LINEAR_TOKEN="lin_api_..."   # Linear → Settings → API → Personal API keys
+tofu init
 tofu plan
 ```
 
 > [!NOTE]
-> A Linear API key is **workspace-scoped**. Managing several workspaces needs one aliased provider per workspace, each with its own key.
+> Use a personal API key from **Settings → API**. Configure an alias and a separate key per workspace. The example pins an existing release. This branch may include features awaiting release. Use the documentation at your installed version’s tag.
 
 ## ✨ Features
 
-- **📐 Linear as code** — teams, labels, workflow states, views, git automation, webhooks and workspace settings in HCL.
-- **🔭 Views included** — `linear_custom_view` with team, project and initiative scope. Filters are expressed as JSON and compared semantically, so a server-normalised filter doesn't read as drift.
-- **🧩 Full workspace-settings coverage** — every field `organizationUpdate` accepts, not a subset.
-- **🌿 Git automation per event** — `draft`, `start`, `review`, `mergeable` and `merge` each as their own resource, so all five round-trip on import.
-- **🚀 OpenTofu & Terraform** — published as `kirchdev/linear` on both registries.
-- **⚡ Modern stack** — `terraform-plugin-framework`; docs generated from the schema.
+- Manage workflow states and Git automation rules per team, including branch-specific overrides.
+- Define saved views with semantic JSON filters, manage their shared display settings and check whether other people subscribe.
+- Organize existing links and documents in team and workspace Home sections. The provider protects default sections and checks for pins before deleting a section.
+- Adopt workspace settings, member roles and existing notification settings. Destroying these resources stops management while preserving access and connections.
+- Look up existing teams, users, labels, templates, integrations and release configuration before importing them.
 
 ## 🗺️ Coverage
 
-Scope is **workspace configuration**. Issues, projects, initiatives, documents and comments are content — they belong in Linear's UI and its API, not in a state file. **Agent guidance** is left out for a different reason: Linear's API exposes no mutation and no query for it, so there is nothing to declare — only `agentGuidanceRole`, who may edit it, which `linear_workspace_settings` already covers.
+This checkout contains **31 resources and 67 data sources**. The [coverage table](API_COVERAGE.md) maps each area to the current Linear API and explains limitations on reads, imports and deletes.
 
-<details>
-<summary>Full coverage</summary>
-
-- **Workspace** — `linear_workspace_settings`, `linear_workspace_label`, `linear_project_status`, `linear_project_label`, `linear_initiative_label`, `linear_emoji`.
-- **Teams** — `linear_team`, `linear_team_label`, `linear_team_membership`, `linear_workflow_state`, `linear_template`, `linear_triage_responsibility`, `linear_time_schedule`, `linear_email_intake_address`, `linear_agent_skill`.
-- **Git automation** — `linear_git_automation_state`, `linear_git_automation_target_branch`.
-- **Views** — `linear_custom_view`, `linear_view_preferences`.
-- **Integrations** — `linear_webhook`, `linear_integrations_settings`.
-- **Releases** — `linear_release_pipeline`, `linear_release_stage`.
-- **Customers** — `linear_customer_status`, `linear_customer_tier`. Needs Linear Customers enabled for the workspace.
-- **Data sources** — `linear_organization`, `linear_team(s)`, `linear_user(s)`, `linear_workflow_state(s)`, `linear_label(s)`, `linear_custom_view(s)`, `linear_template`.
-
-</details>
+Issue and project content, personal preferences, OAuth connections, invitations by email and user suspension stay outside the managed lifecycle. The provider can read invitation metadata. The security setting `agentGuidanceRole` controls who can edit guidance. Linear exposes no public mutation for the guidance text.
 
 ## 📚 Documentation
 
-Per-resource docs live under [`docs/`](docs/), generated from the schema with `make docs` (build + export schema + tfplugindocs).
+- [Provider setup](docs/index.md), [resources](docs/resources/) and [data sources](docs/data-sources/) are generated from the provider schema and [examples](examples/).
+- [Migration notes](MIGRATION.md) cover existing state, renamed Slack settings, team visibility, reserved statuses, imports and replacement behavior.
+- [Development and GraphQL contract checks](CONTRIBUTING.md) explain how to verify the provider offline with a pinned SDK schema.
 
 ## 🤝 Contributing
 

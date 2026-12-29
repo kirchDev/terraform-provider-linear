@@ -5,6 +5,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
@@ -59,4 +60,38 @@ func (d *standardDataSource) Read(ctx context.Context, req datasource.ReadReques
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+}
+
+// Keep archived records opt-in on collection lookups, including when a
+// secondary filter is present. A missing filter is different from an empty
+// filter object on some Linear endpoints.
+func filteredConnection[T any](ctx context.Context, c *client.Client, root, fields, filterType string, filter map[string]any, archived bool, out *[]T) error {
+	params, args := "$includeArchived: Boolean!", "includeArchived: $includeArchived"
+	vars := map[string]any{"includeArchived": archived}
+	if len(filter) > 0 {
+		params += ", $filter: " + filterType
+		args += ", filter: $filter"
+		vars["filter"] = filter
+	}
+	return connection(ctx, c, root, params, args, fields, vars, out)
+}
+
+func includeArchivedAttribute() schema.BoolAttribute {
+	return schema.BoolAttribute{Optional: true, MarkdownDescription: "Include archived records. Defaults to `false`."}
+}
+
+func lookupFilter(teamID, name types.String) map[string]any {
+	filter := map[string]any{}
+	if id := teamID.ValueString(); id != "" {
+		filter["team"] = map[string]any{"id": map[string]any{"eq": id}}
+	}
+	if name.ValueString() != "" {
+		filter["name"] = map[string]any{"eq": name.ValueString()}
+	}
+	return filter
+}
+
+func matchesLookup(team *ref, name string, teamID, requestedName types.String) bool {
+	return (teamID.ValueString() == "" || (team != nil && team.ID == teamID.ValueString())) &&
+		(requestedName.ValueString() == "" || requestedName.ValueString() == name)
 }

@@ -31,6 +31,7 @@
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
     "check": "pnpm lint && pnpm format",
+    "check:api": "node scripts/check-graphql.mjs",
     "check:fix": "pnpm lint:fix && pnpm format:fix",
     "skills:update": "pnpm dlx skills@latest update -p -y",
     "taze": "taze",
@@ -40,6 +41,7 @@
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
+    "graphql": "^17.1.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.7.1",
     "oxfmt": "0.82.0",

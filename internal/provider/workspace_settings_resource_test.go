@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
 	// `resource` in this file is the acceptance-testing helper, so the framework
 	// package the Schema method takes its request and response from is aliased.
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -20,44 +24,29 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-// organizationTypeFields is what `type Organization` exposes, copied from
-// Linear's own SDL — `bash scripts/fetch-schema.sh`, then:
-//
-//	awk '/^type Organization implements Node \{/,/^\}/' .linear-schema.graphql |
-//	  grep -E '^  [a-zA-Z]+(\(|:)' | sed 's/(.*//;s/:.*//'
-//
-// A field written `name{Type}` is one whose own type is not a scalar, so a
-// document has to select subfields of it; the paginated connections declare
-// their type on the closing `):` line rather than beside the name.
-//
-// It is a snapshot of the API's contract, not a restatement of what the provider
-// selects, which is the whole point: the two can disagree, and when they do this
-// is what says so. The schema file itself is ~1.2 MB and gitignored, so the list
-// is committed here rather than read at test time.
+// The public SDK Organization fields used by the mock's selection guard.
+// The contract test compares this snapshot with the pinned SDK schema.
+// Composite fields include the return type because they need a sub-selection.
 const organizationTypeFields = `
-	agentAutomationEnabled aiAddonEnabled aiDiscussionSummariesEnabled aiProviderConfiguration
-	aiTelemetryEnabled aiThreadSummariesEnabled allowMembersToInvite allowedAiProviders
-	allowedAuthServices allowedFileUploadContentTypes archivedAt authSettings
-	codeIntelligenceEnabled codeIntelligenceRepository codingAgentEnabled codingAgentSettings
-	createdAt createdIssueCount customerCount customersConfiguration customersEnabled
+	aiDiscussionSummariesEnabled aiThreadSummariesEnabled allowMembersToInvite
+	allowedAuthServices allowedFileUploadContentTypes archivedAt authSettings createdAt
+	createdIssueCount customerCount customersConfiguration customersEnabled
 	defaultFeedSummarySchedule defaultHomeView defaultHomeViewTargetId deletionRequestedAt
-	facets{[Facet!]!} feedEnabled fiscalYearStartMonth generatedUpdatesEnabled gitBranchFormat
-	gitLinkbackDescriptionsEnabled gitLinkbackMessagesEnabled gitPublicLinkbackMessagesEnabled
-	hideNonPrimaryOrganizations hipaaComplianceEnabled id
-	initiativeUpdateReminderFrequencyInWeeks initiativeUpdateRemindersDay
-	initiativeUpdateRemindersHour integrations{IntegrationConnection!}
-	ipRestrictions{[OrganizationIpRestriction!]} labels{IssueLabelConnection!}
-	linearAgentEnabled linearAgentSettings logoUrl name periodUploadVolume previousUrlKeys
+	feedEnabled fiscalYearStartMonth gitBranchFormat gitLinkbackDescriptionsEnabled
+	gitLinkbackMessagesEnabled gitPublicLinkbackMessagesEnabled hideNonPrimaryOrganizations
+	hipaaComplianceEnabled id initiativeUpdateReminderFrequencyInWeeks
+	initiativeUpdateRemindersDay initiativeUpdateRemindersHour
+	integrations{IntegrationConnection!} labels{IssueLabelConnection!} logoUrl
+	loops{WorkflowDefinitionConnection!} name periodUploadVolume previousUrlKeys
 	projectLabels{ProjectLabelConnection!} projectStatuses{[ProjectStatus!]!}
-	projectUpdateReminderFrequencyInWeeks projectUpdateRemindersDay projectUpdateRemindersHour
-	projectUpdatesReminderFrequency pullRequestIssueMode pullRequestTourEnabled releaseChannel
-	releasesEnabled restrictAgentInvocationToMembers restrictLabelManagementToAdmins
-	restrictTeamCreationToAdmins roadmapEnabled samlEnabled samlSettings scimEnabled scimSettings
-	securitySettings slaDayCount slackAutoCreateProjectChannel
-	slackProjectChannelIntegration{Integration} slackProjectChannelPrefix
-	slackProjectChannelsEnabled subscription{PaidSubscription} teams{TeamConnection!}
+	projectUpdateReminderFrequencyInWeeks projectUpdateRemindersDay
+	projectUpdateRemindersHour projectUpdatesReminderFrequency pullRequestIssueMode
+	pullRequestTourEnabled releaseChannel releasesEnabled restrictLabelManagementToAdmins
+	restrictTeamCreationToAdmins roadmapEnabled samlEnabled scimEnabled securitySettings
+	slaDayCount slackProjectChannelIntegration{Integration} slackProjectChannelPrefix
+	subscription{PaidSubscription} suggestedBranchNameEnabled teams{TeamConnection!}
 	templates{TemplateConnection!} themeSettings trialEndsAt trialStartsAt updatedAt urlKey
-	userCount users{UserConnection!} workingDays
+	userCount users{UserConnection!}
 `
 
 // organizationSecuritySettingsInputFields is every key `securitySettings`
@@ -71,7 +60,7 @@ const organizationTypeFields = `
 // a JSONObject, so nothing in the provider or in Terraform ever checks a key
 // written into it.
 const organizationSecuritySettingsInputFields = `
-	agentGuidanceRole apiSettingsRole automationManagementRole importRole integrationCreationRole
+	adminManagementRole pinnedViewManagementRole agentGuidanceRole apiSettingsRole automationManagementRole importRole integrationCreationRole
 	invitationsRole labelManagementRole personalApiKeysRole teamCreationRole templateManagementRole
 	workspaceInitiativesRole
 `
@@ -183,7 +172,8 @@ func TestAccWorkspaceSettings_updateSendsOnlyWhatChanged(t *testing.T) {
 
 	const adopt = `
 resource "linear_workspace_settings" "test" {
-  name = "kirchDev"
+  name    = "kirchDev"
+  url_key = "kirchdev"
 }
 `
 	const renamed = `
@@ -195,7 +185,15 @@ resource "linear_workspace_settings" "test" {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: providerConfig(srv.URL) + adopt},
+			{
+				Config: providerConfig(srv.URL) + adopt,
+				Check: func(*terraform.State) error {
+					if n := len(mock.updateInputs("organization")); n != 0 {
+						return fmt.Errorf("adopting unchanged settings sent %d updates", n)
+					}
+					return nil
+				},
+			},
 			{
 				Config: providerConfig(srv.URL) + renamed,
 				Check: func(*terraform.State) error {
@@ -582,4 +580,40 @@ resource "linear_workspace_settings" "test" {
 			},
 		},
 	})
+}
+
+// A saved plan can be applied with a different token or with refresh disabled.
+// organizationUpdate always targets the token's workspace, regardless of state.
+func TestWorkspaceSettingsVerifyIdentityBeforeUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, priorID, response string
+	}{
+		{"changed credentials", "original", `{"id":"other","name":"wrong"}`},
+		{"missing response ID", "original", `{"name":"incomplete"}`},
+		{"missing state ID", "", `{"id":"other"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := graphqlServer(t, func(req mockRequest) string {
+				if !strings.HasPrefix(req.Query, "query organization ") {
+					t.Errorf("workspace identity was not verified before writing: %s", req.Query)
+				}
+				return fmt.Sprintf(`{"data":{"organization":%s}}`, tc.response)
+			})
+			r := workspaceSettingsResource{client: c}
+			prior := workspaceSettingsModel{ID: types.StringValue(tc.priorID), Name: types.StringValue("before")}
+			plan := prior
+			plan.Name = types.StringValue("after")
+			var diags diag.Diagnostics
+			var state tfsdk.State
+			r.apply(t.Context(), &plan, &prior, &diags, &state)
+			if !diags.HasError() || plan.ID.ValueString() != tc.priorID {
+				t.Fatalf("unverified update accepted: id=%q diagnostics=%v", plan.ID.ValueString(), diags)
+			}
+			if tc.priorID != "" {
+				if err := prior.decode(t.Context(), json.RawMessage(tc.response)); err == nil || prior.ID.ValueString() != tc.priorID {
+					t.Errorf("refresh discarded the prior workspace identity, err=%v", err)
+				}
+			}
+		})
+	}
 }

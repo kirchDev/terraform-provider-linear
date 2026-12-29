@@ -31,8 +31,9 @@ resource "linear_team" "engineering" {
   issue_estimation_type = "fibonacci"
   auto_archive_period   = 3
 
+  # This policy requires a plan with team owners.
   security_settings_json = jsonencode({
-    labelManagement    = "admin"
+    labelManagement    = "owner"
     templateManagement = "member"
   })
 }
@@ -58,6 +59,7 @@ resource "linear_team" "engineering" {
 - `color` (String) Colour of the team as a hex string.
 - `cycle_cooldown_time` (Number) Cooldown between cycles in weeks.
 - `cycle_duration` (Number) Length of a cycle in weeks.
+- `cycle_enabled_start_date` (String) **Write-only** RFC 3339 start time for enabling cycles. Linear accepts this setting on update only and does not report it back. Removing it stops managing the value.
 - `cycle_issue_auto_assign_completed` (Boolean) Whether completing an issue assigns it to the active cycle.
 - `cycle_issue_auto_assign_started` (Boolean) Whether starting an issue assigns it to the active cycle.
 - `cycle_lock_to_active` (Boolean) Whether issues can only be assigned to the active cycle.
@@ -72,23 +74,26 @@ resource "linear_team" "engineering" {
 - `group_issue_history` (Boolean) Whether the issue history groups consecutive changes by the same author.
 - `icon` (String) Icon of the team.
 - `inherit_issue_estimation` (Boolean) Whether estimation settings are inherited from the parent team.
-- `inherit_product_intelligence_scope` (Boolean) Whether the product intelligence scope is inherited from the parent team. **Write-only**, for the same reason as `product_intelligence_scope`.
-- `inherit_slack_auto_create_project_channel` (Boolean) Whether the Slack project-channel setting is inherited from the parent team.
-- `inherit_workflow_statuses` (Boolean) Whether workflow states are inherited from the parent team.
+- `inherit_product_intelligence_scope` (Boolean, Deprecated) Whether the product intelligence scope is inherited from the parent team. **Write-only**, for the same reason as `product_intelligence_scope`.
+- `inherit_slack_auto_create_project_channel` (Boolean, Deprecated) Whether the Slack project-channel setting is inherited from the parent team.
+- `inherit_workflow_statuses` (Boolean, Deprecated) Whether workflow states are inherited from the parent team.
 - `initiatives_enabled` (Boolean) Whether the team's projects can belong to initiatives.
 - `issue_estimation_allow_zero` (Boolean) Whether `0` is a valid estimate.
 - `issue_estimation_extended` (Boolean) Whether the estimation scale is extended with larger values.
 - `issue_estimation_type` (String) Estimation scale — one of `notUsed`, `exponential`, `fibonacci`, `linear`, `tShirt`.
 - `issue_sharing_enabled` (Boolean) Whether issues of this team can be shared with a public link. **Write-only**: `TeamCreateInput` and `TeamUpdateInput` both take it, but the team does not expose it, so drift in this attribute cannot be detected. Not to be confused with the `issueSharing` key of `security_settings_json`, which is the role allowed to share rather than whether sharing is on at all.
-- `join_by_default` (Boolean) Whether new workspace members join this team automatically.
+- `join_by_default` (Boolean) Whether new workspace members join this team automatically. Requires workspace admin or owner permissions. Drift detection requires legacy read support.
 - `key` (String) Team key — the prefix of every issue identifier, e.g. `ENG` in `ENG-42`. Linear derives one from the name when unset.
 - `parent_id` (String) UUID of the parent team this team nests under. Set it to `""` to unset the reference — leaving the attribute out of the configuration keeps whatever is live, so `""` is how a configuration asks for no reference at all.
-- `private` (Boolean) Whether the team is private — visible only to its members.
-- `product_intelligence_scope` (String) Scope product intelligence data is shared across — `none`, `team`, `teamHierarchy` or `workspace`. **Write-only**: Linear accepts it on the team input but does not expose it on the team, so drift in this attribute cannot be detected.
+- `private` (Boolean) Whether the team is private. A private create requires the legacy `TeamCreateInput.private` field. If Linear rejects it, create a private team in Linear and import its UUID. The provider never creates a public team first.
+- `product_intelligence_scope` (String, Deprecated) Scope product intelligence data is shared across — `none`, `team`, `teamHierarchy` or `workspace`. **Write-only**: Linear accepts it on the team input but does not expose it on the team, so drift in this attribute cannot be detected.
 - `require_priority_to_leave_triage` (Boolean) Whether an issue needs a priority before it can leave triage.
-- `security_settings_json` (String) Team security settings as a JSON object — which role may manage what, e.g. `jsonencode({ labelManagement = "admin", templateManagement = "member" })`. Keys: `agentSkillsManagement`, `automationManagement`, `issueSharing`, `labelManagement`, `memberManagement`, `teamManagement`, `templateManagement`. Compared semantically. **Not writable on every plan.** Every key here takes a team role, and team owners are not available on Linear's smaller plans; where they are not, `teamUpdate` refuses the attribute outright with `invalid input: team owners not available`. The gate is the attribute rather than its content — a workspace without team owners reports the live value as `{}` and rejects `{}` being sent back. Leave it out of the configuration there: an attribute the configuration never sets is never sent.
-- `set_issue_sort_order_on_state_change` (String) Where an issue lands in the new state's list when its state changes — `top`, `bottom` or `noChange`.
-- `slack_auto_create_project_channel` (Boolean) Whether Linear creates a Slack channel for each new project of this team.
+- `retired_at` (String) RFC 3339 timestamp to retire a team without deleting its data. Set `""` to restore it. Retire or move active sub-teams before their parent, and restore the parent first.
+- `scim_group_name` (String) SCIM group name for this team.
+- `scim_managed` (Boolean) Whether SCIM controls membership. Only workspace admins or owners can explicitly set `false` to stop SCIM management. Omit to keep the current value.
+- `security_settings_json` (String) Team security settings as a JSON object — which role may manage what, e.g. `jsonencode({ labelManagement = "owner", templateManagement = "member" })`. Keys: `agentSkillsManagement`, `automationManagement`, `issueSharing`, `labelManagement`, `memberManagement`, `pinnedViewManagement`, `teamManagement`, `templateManagement`. Each value is `owner` or `member`. Only configured keys are compared. **Not writable on every plan.** Every key here takes a team role, and team owners are not available on Linear's smaller plans; where they are not, `teamUpdate` refuses the attribute outright with `invalid input: team owners not available`. The gate is the attribute rather than its content — a workspace without team owners reports the live value as `{}` and rejects `{}` being sent back. Leave it out of the configuration there: an attribute the configuration never sets is never sent.
+- `set_issue_sort_order_on_state_change` (String) Where an issue lands in the new state's list when its state changes — `first`, `last` or `noAction`.
+- `slack_auto_create_project_channel` (Boolean, Deprecated) Whether Linear creates a Slack channel for each new project of this team.
 - `timezone` (String) Timezone the team's cycles and SLAs are computed in, e.g. `Europe/Berlin`.
 - `triage_enabled` (Boolean) Whether the team has a triage inbox for incoming issues.
 - `upcoming_cycle_count` (Number) How many upcoming cycles Linear keeps generated ahead.
@@ -96,6 +101,7 @@ resource "linear_team" "engineering" {
 ### Read-Only
 
 - `id` (String) UUID of the team.
+- `visibility` (String) Effective visibility, `public`, `private` or `restricted`. A restricted team is inside a private team boundary.
 
 ## Import
 

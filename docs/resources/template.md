@@ -36,8 +36,8 @@ resource "linear_template" "incident" {
 ### Required
 
 - `name` (String) Name of the template.
-- `template_json` (String) Template body as a JSON object — the pre-filled attributes of the target entity, e.g. `jsonencode({ title = "Incident", priority = 1 })` for an issue template. Compared semantically, so formatting differences are not drift.
-- `type` (String) Entity the template applies to, e.g. `issue`, `project`, `document` or `releaseNote`. Changing it replaces the template — `templateUpdate` has no `type`.
+- `template_json` (String) Template body as a JSON object — the pre-filled attributes of the target entity, e.g. `jsonencode({ title = "Incident", priority = 1 })` for an issue template. An update replaces the full object, including nested content. Formatting differences are ignored.
+- `type` (String) Template type. Use `issue`, `project`, `document`, `recurringIssue`, `loop` or `releaseNote`. Loop templates require the feature in the workspace. Changing the type replaces the template.
 
 ### Optional
 

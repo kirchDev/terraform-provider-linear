@@ -4,14 +4,14 @@ page_title: "linear_webhook Resource - linear"
 subcategory: ""
 description: |-
   Manages a Linear webhook — the outbound HTTP callback Linear fires when the subscribed resources change.
-  Scope it either to one team via team_id or to every public team via all_public_teams; both are fixed at creation, since Linear's webhookUpdate takes neither.
+  Scope it either to one team via team_id or to every public team via all_public_teams; both are fixed at creation. Omit both to retain an imported webhook’s current scope. Changing the effective scope replaces the webhook and may generate a new signing secret.
 ---
 
 # linear_webhook (Resource)
 
 Manages a Linear webhook — the outbound HTTP callback Linear fires when the subscribed resources change.
 
-Scope it either to one team via `team_id` or to every public team via `all_public_teams`; both are fixed at creation, since Linear's `webhookUpdate` takes neither.
+Scope it either to one team via `team_id` or to every public team via `all_public_teams`; both are fixed at creation. Omit both to retain an imported webhook’s current scope. Changing the effective scope replaces the webhook and may generate a new signing secret.
 
 ## Example Usage
 
@@ -40,18 +40,18 @@ resource "linear_webhook" "github_sync" {
 
 ### Required
 
-- `resource_types` (Set of String) Resources the webhook subscribes to, e.g. `Issue`, `Comment`, `Project`, `Cycle`, `IssueLabel`, `Reaction`.
-- `url` (String) URL Linear posts events to.
+- `resource_types` (Set of String) Resources the webhook subscribes to, e.g. `Issue`, `Comment`, `Project`, `Cycle`, `IssueLabel`, `Reaction`, `Release` and `ReleaseNote`. `AuditEntry` must be the only stream on its webhook and requires audit log access.
+- `url` (String) Public HTTPS URL Linear posts events to, up to 1,000 characters.
 
 ### Optional
 
 - `all_public_teams` (Boolean) Whether the webhook covers every public team rather than a single one. Changing it replaces the webhook.
 - `enabled` (Boolean) Whether the webhook fires. Linear disables a webhook itself after repeated delivery failures; setting this back to `true` re-enables it.
-- `label` (String) Label identifying the webhook in the Linear UI.
+- `label` (String) Label identifying the webhook in the Linear UI. Up to 64 characters, without a URL.
 - `secret` (String, Sensitive) Signing secret Linear uses for the `Linear-Signature` header, so the receiver can verify a delivery came from Linear.
 
 **Write-only** by design: it is sent but never read back, so it cannot surface through a refresh or a provider log. It is still stored in state — keep the state encrypted.
-- `team_id` (String) UUID of the team the webhook is scoped to. Leave unset together with `all_public_teams` for a workspace-wide webhook. Changing it replaces the webhook.
+- `team_id` (String) UUID of the team to receive events from. Required unless `all_public_teams` is true. Ignored when `all_public_teams` is true. Changing the effective scope replaces the webhook.
 
 ### Read-Only
 

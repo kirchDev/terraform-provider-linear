@@ -6,8 +6,8 @@ resource "linear_workflow_state" "in_review" {
   position = 2
 }
 
-# `type` is a plain string, not an enum — which is what makes `duplicate`
-# manageable here.
+# Import this existing state before applying. Linear reserves duplicate and
+# triage for its own statuses and cannot create replacements of these types.
 resource "linear_workflow_state" "duplicate" {
   team_id = linear_team.engineering.id
   name    = "Duplicate"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -17,7 +18,7 @@ import (
 // rotation driven by a linear_time_schedule, or a fixed list of users.
 var triageResponsibilityEntity = entity{
 	name:   "triageResponsibility",
-	fields: `id action team { id } timeSchedule { id } manualSelection { userIds assignmentIndex }`,
+	fields: `id action team { id } timeSchedule { id } manualSelection { userIds }`,
 }
 
 // NewTriageResponsibilityResource returns a new linear_triage_responsibility resource.
@@ -37,8 +38,7 @@ type triageResponsibilityAttributes struct {
 	Team            *ref   `json:"team"`
 	TimeSchedule    *ref   `json:"timeSchedule"`
 	ManualSelection *struct {
-		UserIDs         []string `json:"userIds"`
-		AssignmentIndex *int64   `json:"assignmentIndex"`
+		UserIDs []string `json:"userIds"`
 	} `json:"manualSelection"`
 }
 
@@ -93,6 +93,14 @@ func (m *triageResponsibilityModel) input(ctx context.Context, forUpdate bool) m
 		in["teamId"] = m.TeamID.ValueString()
 	}
 	return in
+}
+
+func (m *triageResponsibilityModel) validate(_ context.Context) diag.Diagnostics {
+	var d diag.Diagnostics
+	if !m.ManualUserIDs.IsNull() && !m.ManualUserIDs.IsUnknown() && !m.TimeScheduleID.IsNull() && !m.TimeScheduleID.IsUnknown() {
+		d.AddError("Conflicting triage assignments", "Set a time_schedule_id or manual_user_ids. Linear cannot combine both.")
+	}
+	return d
 }
 
 func triageResponsibilitySchema() schema.Schema {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -16,7 +17,7 @@ import (
 // part is the auto-reply behaviour around it.
 var emailIntakeAddressEntity = entity{
 	name: "emailIntakeAddress",
-	fields: `id address enabled type senderName forwardingEmailAddress
+	fields: `id address emailAddress enabled type senderName forwardingEmailAddress
 		repliesEnabled reopenOnReply useUserNamesInReplies customerRequestsEnabled
 		issueCreatedAutoReply issueCreatedAutoReplyEnabled
 		issueCompletedAutoReply issueCompletedAutoReplyEnabled
@@ -26,20 +27,56 @@ var emailIntakeAddressEntity = entity{
 
 // NewEmailIntakeAddressResource returns a new linear_email_intake_address resource.
 func NewEmailIntakeAddressResource() resource.Resource {
-	return &standardResource{
+	return &emailIntakeResource{&standardResource{
 		entity:   emailIntakeAddressEntity,
 		typeName: "email_intake_address",
 		kind:     "email intake address",
 		schema:   emailIntakeAddressSchema,
 		newModel: func() crudModel { return &emailIntakeAddressModel{} },
+	}}
+}
+
+type emailIntakeResource struct{ *standardResource }
+
+// Linear infers the destination from exactly one non-null ID. Clear the
+// competing computed value when changing from a team to a template or back.
+func (r *emailIntakeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var config emailIntakeAddressModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.TeamID.IsUnknown() || config.TemplateID.IsUnknown() {
+		return
+	}
+	team := config.TeamID.ValueString() != ""
+	template := config.TemplateID.ValueString() != ""
+	if (team && template) || (req.State.Raw.IsNull() && !team && !template) {
+		resp.Diagnostics.AddError("Invalid email intake destination", "Set exactly one of team_id or template_id. A template already selects its team.")
+		return
+	}
+	if req.State.Raw.IsNull() && config.Type.ValueString() == "asksWeb" {
+		resp.Diagnostics.AddAttributeError(path.Root("type"), "Unsupported email intake type", "Linear cannot create asksWeb addresses through this API.")
+		return
+	}
+	if team && config.TemplateID.IsNull() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("template_id"), types.StringNull())...)
+	}
+	if template && config.TeamID.IsNull() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("team_id"), types.StringNull())...)
 	}
 }
 
+func (m *emailIntakeAddressModel) needsUpdateAfterCreate() bool {
+	return !m.Enabled.IsNull() && !m.Enabled.IsUnknown()
+}
+
 type emailIntakeAddressAttributes struct {
-	ID      string `json:"id"`
-	Address string `json:"address"`
-	Enabled bool   `json:"enabled"`
-	Type    string `json:"type"`
+	ID           string `json:"id"`
+	Address      string `json:"address"`
+	EmailAddress string `json:"emailAddress"`
+	Enabled      bool   `json:"enabled"`
+	Type         string `json:"type"`
 
 	SenderName             *string `json:"senderName"`
 	ForwardingEmailAddress *string `json:"forwardingEmailAddress"`
@@ -61,10 +98,11 @@ type emailIntakeAddressAttributes struct {
 }
 
 type emailIntakeAddressModel struct {
-	ID      types.String `tfsdk:"id"`
-	Address types.String `tfsdk:"address"`
-	Enabled types.Bool   `tfsdk:"enabled"`
-	Type    types.String `tfsdk:"type"`
+	ID           types.String `tfsdk:"id"`
+	Address      types.String `tfsdk:"address"`
+	EmailAddress types.String `tfsdk:"email_address"`
+	Enabled      types.Bool   `tfsdk:"enabled"`
+	Type         types.String `tfsdk:"type"`
 
 	TeamID     types.String `tfsdk:"team_id"`
 	TemplateID types.String `tfsdk:"template_id"`
@@ -94,6 +132,7 @@ func (m *emailIntakeAddressModel) decode(_ context.Context, raw json.RawMessage)
 	}
 	m.ID = types.StringValue(a.ID)
 	m.Address = types.StringValue(a.Address)
+	m.EmailAddress = types.StringValue(a.EmailAddress)
 	m.Enabled = types.BoolValue(a.Enabled)
 	m.Type = types.StringValue(a.Type)
 
@@ -112,7 +151,7 @@ func (m *emailIntakeAddressModel) decode(_ context.Context, raw json.RawMessage)
 	m.IssueCanceledAutoReply = types.StringPointerValue(a.IssueCanceledAutoReply)
 	m.IssueCanceledAutoReplyEnabled = types.BoolValue(a.IssueCanceledAutoReplyEnabled)
 
-	m.TeamID = refID(a.Team)
+	m.TeamID = keepCleared(m.TeamID, refID(a.Team))
 	m.TemplateID = keepCleared(m.TemplateID, refID(a.Template))
 	return nil
 }
@@ -121,8 +160,11 @@ func (m *emailIntakeAddressModel) input(_ context.Context, forUpdate bool) map[s
 	in := map[string]any{}
 	// Optional + Computed throughout, so clear=false: an attribute the
 	// configuration omits keeps its live value instead of being nulled.
-	putString(in, "teamId", m.TeamID, false)
-	putRef(in, "templateId", m.TemplateID)
+	if m.TeamID.ValueString() != "" {
+		putRef(in, "teamId", m.TeamID)
+	} else if m.TemplateID.ValueString() != "" {
+		putRef(in, "templateId", m.TemplateID)
+	}
 	putString(in, "senderName", m.SenderName, false)
 	putString(in, "forwardingEmailAddress", m.ForwardingEmailAddress, false)
 
@@ -173,11 +215,15 @@ func emailIntakeAddressSchema() schema.Schema {
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"address": schema.StringAttribute{
-				MarkdownDescription: "The generated email address mail is sent to.",
+				MarkdownDescription: "The generated routing token. This existing attribute remains visible in plans and state. Protect it like the full `email_address`.",
 				Computed:            true,
 				PlanModifiers:       keepString(),
 			},
-			"team_id": optString("UUID of the team incoming mail creates issues for."),
+			"email_address": schema.StringAttribute{
+				MarkdownDescription: "Full email address including the domain. This private intake endpoint is marked sensitive and remains in state.",
+				Sensitive:           true, Computed: true, PlanModifiers: keepString(),
+			},
+			"team_id": optString("UUID of the destination team. Set either this or `template_id`."),
 			"type": schema.StringAttribute{
 				MarkdownDescription: "Kind of intake address — e.g. `team`, `template`, `asks`. Changing it " +
 					"replaces the resource, since the update mutation has no `type`.",
@@ -186,8 +232,8 @@ func emailIntakeAddressSchema() schema.Schema {
 				PlanModifiers: keepString(stringplanmodifier.RequiresReplace()),
 			},
 			"template_id": optString(
-				"UUID of the `linear_template` incoming issues are created from." + clearWithEmptyString),
-			"enabled":     optBool("Whether the address accepts mail."),
+				"UUID of the issue template for incoming issues. Set either this or `team_id`. Switch to a team destination to clear the template."),
+			"enabled":     optBool("Whether the address accepts mail. Linear applies this in a follow-up update after creating the address."),
 			"sender_name": optString("Name auto-replies are sent under."),
 			"forwarding_email_address": optString(
 				"Address mail is forwarded from, when the intake sits behind another mailbox."),

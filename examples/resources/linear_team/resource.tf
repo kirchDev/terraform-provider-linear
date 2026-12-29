@@ -13,8 +13,9 @@ resource "linear_team" "engineering" {
   issue_estimation_type = "fibonacci"
   auto_archive_period   = 3
 
+  # This policy requires a plan with team owners.
   security_settings_json = jsonencode({
-    labelManagement    = "admin"
+    labelManagement    = "owner"
     templateManagement = "member"
   })
 }

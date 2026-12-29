@@ -12,7 +12,8 @@ import (
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
 
-const workflowStateDataSourceFields = `id name color description type position team { id }`
+const workflowStateDataSourceFields = `id name color description type position team { id }
+	archivedAt inheritedFrom { id }`
 
 // NewWorkflowStateDataSource returns a new linear_workflow_state data source.
 func NewWorkflowStateDataSource() datasource.DataSource {
@@ -40,18 +41,27 @@ func NewWorkflowStatesDataSource() datasource.DataSource {
 	}
 }
 
-type workflowStateDataSourceModel struct {
-	ID          types.String  `tfsdk:"id"`
-	TeamID      types.String  `tfsdk:"team_id"`
-	Name        types.String  `tfsdk:"name"`
-	Color       types.String  `tfsdk:"color"`
-	Description types.String  `tfsdk:"description"`
-	Type        types.String  `tfsdk:"type"`
-	Position    types.Float64 `tfsdk:"position"`
+type workflowStateDataSourceAttributes struct {
+	workflowStateAttributes
+	ArchivedAt *string `json:"archivedAt"`
 }
 
-func (m *workflowStateDataSourceModel) fill(a *workflowStateAttributes) {
+type workflowStateDataSourceModel struct {
+	ID              types.String  `tfsdk:"id"`
+	TeamID          types.String  `tfsdk:"team_id"`
+	Name            types.String  `tfsdk:"name"`
+	Color           types.String  `tfsdk:"color"`
+	Description     types.String  `tfsdk:"description"`
+	Type            types.String  `tfsdk:"type"`
+	Position        types.Float64 `tfsdk:"position"`
+	ArchivedAt      types.String  `tfsdk:"archived_at"`
+	InheritedFromID types.String  `tfsdk:"inherited_from_id"`
+}
+
+func (m *workflowStateDataSourceModel) fill(a *workflowStateDataSourceAttributes) {
 	m.ID = types.StringValue(a.ID)
+	m.ArchivedAt = types.StringPointerValue(a.ArchivedAt)
+	m.InheritedFromID = refID(a.InheritedFrom)
 	m.Name = types.StringValue(a.Name)
 	m.Color = types.StringValue(a.Color)
 	m.Description = types.StringPointerValue(a.Description)
@@ -67,9 +77,12 @@ func readWorkflowState(ctx context.Context, c *client.Client, m *workflowStateDa
 		if err := e.read(ctx, c, m.ID.ValueString(), &raw); err != nil {
 			return err
 		}
-		var a workflowStateAttributes
+		var a workflowStateDataSourceAttributes
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return err
+		}
+		if a.ID != m.ID.ValueString() || (!matchesLookup(a.Team, a.Name, m.TeamID, m.Name)) {
+			return fmt.Errorf("the Linear API returned a different workflow state")
 		}
 		m.fill(&a)
 		return nil
@@ -77,15 +90,12 @@ func readWorkflowState(ctx context.Context, c *client.Client, m *workflowStateDa
 
 	// A state name is unique per team, not per workspace, so a lookup by name
 	// needs the team to disambiguate.
-	if m.TeamID.IsNull() || m.Name.IsNull() {
+	if m.TeamID.ValueString() == "" || m.Name.ValueString() == "" {
 		return fmt.Errorf("set either id, or both team_id and name")
 	}
 
-	filter := map[string]any{
-		"team": map[string]any{"id": map[string]any{"eq": m.TeamID.ValueString()}},
-		"name": map[string]any{"eq": m.Name.ValueString()},
-	}
-	var states []workflowStateAttributes
+	filter := lookupFilter(m.TeamID, m.Name)
+	var states []workflowStateDataSourceAttributes
 	err := connection(ctx, c, "workflowStates", "$filter: WorkflowStateFilter", "filter: $filter",
 		workflowStateDataSourceFields, map[string]any{"filter": filter}, &states)
 	if err != nil {
@@ -94,27 +104,22 @@ func readWorkflowState(ctx context.Context, c *client.Client, m *workflowStateDa
 	if len(states) == 0 {
 		return fmt.Errorf("no workflow state named %q in team %s", m.Name.ValueString(), m.TeamID.ValueString())
 	}
+	if len(states) != 1 || states[0].ID == "" || !matchesLookup(states[0].Team, states[0].Name, m.TeamID, m.Name) {
+		return fmt.Errorf("the Linear API did not return a unique matching workflow state")
+	}
 	m.fill(&states[0])
 	return nil
 }
 
 type workflowStatesDataSourceModel struct {
-	TeamID types.String                   `tfsdk:"team_id"`
-	States []workflowStateDataSourceModel `tfsdk:"workflow_states"`
+	IncludeArchived types.Bool                     `tfsdk:"include_archived"`
+	TeamID          types.String                   `tfsdk:"team_id"`
+	States          []workflowStateDataSourceModel `tfsdk:"workflow_states"`
 }
 
 func readWorkflowStates(ctx context.Context, c *client.Client, m *workflowStatesDataSourceModel) error {
-	params, args := "", ""
-	var vars map[string]any
-	if !m.TeamID.IsNull() && m.TeamID.ValueString() != "" {
-		params, args = "$filter: WorkflowStateFilter", "filter: $filter"
-		vars = map[string]any{"filter": map[string]any{
-			"team": map[string]any{"id": map[string]any{"eq": m.TeamID.ValueString()}},
-		}}
-	}
-
-	var states []workflowStateAttributes
-	if err := connection(ctx, c, "workflowStates", params, args, workflowStateDataSourceFields, vars, &states); err != nil {
+	var states []workflowStateDataSourceAttributes
+	if err := filteredConnection(ctx, c, "workflowStates", workflowStateDataSourceFields, "WorkflowStateFilter", lookupFilter(m.TeamID, types.StringNull()), m.IncludeArchived.ValueBool(), &states); err != nil {
 		return err
 	}
 	m.States = make([]workflowStateDataSourceModel, 0, len(states))
@@ -128,6 +133,8 @@ func readWorkflowStates(ctx context.Context, c *client.Client, m *workflowStates
 
 func workflowStateDataSourceAttributeSchema(computedOnly bool) map[string]schema.Attribute {
 	attrs := map[string]schema.Attribute{
+		"archived_at":       schema.StringAttribute{MarkdownDescription: "When this record was archived, if applicable.", Computed: true},
+		"inherited_from_id": schema.StringAttribute{MarkdownDescription: "UUID of the source record when this setting was inherited.", Computed: true},
 		"id": schema.StringAttribute{
 			MarkdownDescription: "UUID of the workflow state.",
 			Computed:            true,
@@ -191,6 +198,7 @@ func workflowStatesDataSourceSchema() schema.Schema {
 	return schema.Schema{
 		MarkdownDescription: "Lists workflow states, either of one team or of the whole workspace.",
 		Attributes: map[string]schema.Attribute{
+			"include_archived": includeArchivedAttribute(),
 			"team_id": schema.StringAttribute{
 				MarkdownDescription: "UUID of the team to list states for. Leave unset to list every state in " +
 					"the workspace.",

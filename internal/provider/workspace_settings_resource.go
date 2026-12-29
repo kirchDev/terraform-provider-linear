@@ -3,14 +3,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -23,28 +25,21 @@ import (
 // existing workspace by applying the configuration to it, and Delete only drops
 // the resource from state.
 //
-// Every attribute is Optional + Computed, without exception. With ~50 attributes
-// on one resource the alternative is an apply that silently resets whatever the
-// config did not mention, across an entire workspace.
+// Readable settings are Optional + Computed. Write-only settings retain the
+// configuration because there is no remote value to read on refresh.
 
 const organizationFields = `id name urlKey logoUrl
 	gitBranchFormat gitLinkbackMessagesEnabled gitLinkbackDescriptionsEnabled gitPublicLinkbackMessagesEnabled
-	workingDays fiscalYearStartMonth
-	roadmapEnabled releasesEnabled feedEnabled customersEnabled generatedUpdatesEnabled
+	suggestedBranchNameEnabled fiscalYearStartMonth
+	roadmapEnabled releasesEnabled feedEnabled customersEnabled
 	defaultHomeView defaultHomeViewTargetId defaultFeedSummarySchedule
 	pullRequestIssueMode pullRequestTourEnabled
 	allowedFileUploadContentTypes hipaaComplianceEnabled
 	projectUpdateReminderFrequencyInWeeks projectUpdateRemindersDay projectUpdateRemindersHour
 	initiativeUpdateReminderFrequencyInWeeks initiativeUpdateRemindersDay initiativeUpdateRemindersHour
-	aiAddonEnabled aiTelemetryEnabled agentAutomationEnabled
 	aiThreadSummariesEnabled aiDiscussionSummariesEnabled
-	codeIntelligenceEnabled codeIntelligenceRepository
-	codingAgentEnabled linearAgentEnabled restrictAgentInvocationToMembers
-	slackProjectChannelsEnabled slackProjectChannelPrefix slackAutoCreateProjectChannel
-	slackProjectChannelIntegration { id }
-	securitySettings authSettings themeSettings codingAgentSettings linearAgentSettings
-	customersConfiguration
-	ipRestrictions { range type enabled description }`
+	slackProjectChannelPrefix slackProjectChannelIntegration { id }
+	securitySettings authSettings themeSettings customersConfiguration`
 
 var (
 	_ resource.Resource                = (*workspaceSettingsResource)(nil)
@@ -67,6 +62,7 @@ type organizationAttributes struct {
 	URLKey  string  `json:"urlKey"`
 	LogoURL *string `json:"logoUrl"`
 
+	SuggestedBranchNameEnabled       bool    `json:"suggestedBranchNameEnabled"`
 	GitBranchFormat                  *string `json:"gitBranchFormat"`
 	GitLinkbackMessagesEnabled       bool    `json:"gitLinkbackMessagesEnabled"`
 	GitLinkbackDescriptionsEnabled   bool    `json:"gitLinkbackDescriptionsEnabled"`
@@ -165,6 +161,7 @@ type workspaceSettingsModel struct {
 	URLKey  types.String `tfsdk:"url_key"`
 	LogoURL types.String `tfsdk:"logo_url"`
 
+	SuggestedBranchNameEnabled       types.Bool   `tfsdk:"suggested_branch_name_enabled"`
 	GitBranchFormat                  types.String `tfsdk:"git_branch_format"`
 	GitLinkbackMessagesEnabled       types.Bool   `tfsdk:"git_linkback_messages_enabled"`
 	GitLinkbackDescriptionsEnabled   types.Bool   `tfsdk:"git_linkback_descriptions_enabled"`
@@ -234,7 +231,18 @@ func (m *workspaceSettingsModel) decode(ctx context.Context, raw json.RawMessage
 		return err
 	}
 
+	if a.ID == "" {
+		return fmt.Errorf("the Linear API organization response did not contain an ID")
+	}
+	if previous := m.ID.ValueString(); previous != "" && previous != a.ID {
+		return fmt.Errorf("the configured Linear credentials belong to a different workspace than the one in state. Restore the original credentials or explicitly import the intended workspace into a separate state")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
 	m.ID = types.StringValue(a.ID)
+	m.SuggestedBranchNameEnabled = types.BoolValue(a.SuggestedBranchNameEnabled)
 	m.Name = types.StringValue(a.Name)
 	m.URLKey = types.StringValue(a.URLKey)
 	m.LogoURL = types.StringPointerValue(a.LogoURL)
@@ -248,17 +256,21 @@ func (m *workspaceSettingsModel) decode(ctx context.Context, raw json.RawMessage
 	if d.HasError() {
 		return errBuildingList("working_days")
 	}
-	m.WorkingDays = days
+	if _, selected := fields["workingDays"]; selected {
+		m.WorkingDays = days
+	} else if m.WorkingDays.IsUnknown() || m.WorkingDays.IsNull() {
+		m.WorkingDays = types.ListNull(types.Float64Type)
+	}
 	m.FiscalYearStartMonth = types.Float64Value(a.FiscalYearStartMonth)
 
 	m.RoadmapEnabled = types.BoolValue(a.RoadmapEnabled)
 	m.ReleasesEnabled = types.BoolValue(a.ReleasesEnabled)
 	m.FeedEnabled = types.BoolValue(a.FeedEnabled)
 	m.CustomersEnabled = types.BoolValue(a.CustomersEnabled)
-	m.GeneratedUpdatesEnabled = types.BoolValue(a.GeneratedUpdatesEnabled)
+	m.GeneratedUpdatesEnabled = legacyValue(fields, "generatedUpdatesEnabled", m.GeneratedUpdatesEnabled, types.BoolValue(a.GeneratedUpdatesEnabled))
 
 	m.DefaultHomeView = types.StringPointerValue(a.DefaultHomeView)
-	m.DefaultHomeViewTargetID = types.StringPointerValue(a.DefaultHomeViewTargetID)
+	m.DefaultHomeViewTargetID = keepCleared(m.DefaultHomeViewTargetID, types.StringPointerValue(a.DefaultHomeViewTargetID))
 	m.DefaultFeedSummarySchedule = types.StringPointerValue(a.DefaultFeedSummarySchedule)
 
 	m.PullRequestIssueMode = types.StringValue(a.PullRequestIssueMode)
@@ -278,45 +290,46 @@ func (m *workspaceSettingsModel) decode(ctx context.Context, raw json.RawMessage
 	m.InitiativeUpdateRemindersDay = stringOrNull(a.InitiativeUpdateRemindersDay)
 	m.InitiativeUpdateRemindersHour = types.Float64Value(a.InitiativeUpdateRemindersHour)
 
-	m.AIAddonEnabled = types.BoolValue(a.AIAddonEnabled)
-	m.AITelemetryEnabled = types.BoolValue(a.AITelemetryEnabled)
-	m.AgentAutomationEnabled = types.BoolValue(a.AgentAutomationEnabled)
+	m.AIAddonEnabled = legacyValue(fields, "aiAddonEnabled", m.AIAddonEnabled, types.BoolValue(a.AIAddonEnabled))
+	m.AITelemetryEnabled = legacyValue(fields, "aiTelemetryEnabled", m.AITelemetryEnabled, types.BoolValue(a.AITelemetryEnabled))
+	m.AgentAutomationEnabled = legacyValue(fields, "agentAutomationEnabled", m.AgentAutomationEnabled, types.BoolValue(a.AgentAutomationEnabled))
 	m.AIThreadSummariesEnabled = types.BoolValue(a.AIThreadSummariesEnabled)
 	m.AIDiscussionSummariesEnabled = types.BoolValue(a.AIDiscussionSummariesEnabled)
 
-	m.CodeIntelligenceEnabled = types.BoolValue(a.CodeIntelligenceEnabled)
-	m.CodeIntelligenceRepository = types.StringPointerValue(a.CodeIntelligenceRepository)
-	m.CodingAgentEnabled = types.BoolValue(a.CodingAgentEnabled)
-	m.LinearAgentEnabled = types.BoolValue(a.LinearAgentEnabled)
-	m.RestrictAgentInvocationToMembers = types.BoolPointerValue(a.RestrictAgentInvocationToMembers)
+	m.CodeIntelligenceEnabled = legacyValue(fields, "codeIntelligenceEnabled", m.CodeIntelligenceEnabled, types.BoolValue(a.CodeIntelligenceEnabled))
+	m.CodeIntelligenceRepository = legacyValue(fields, "codeIntelligenceRepository", m.CodeIntelligenceRepository, types.StringPointerValue(a.CodeIntelligenceRepository))
+	m.CodingAgentEnabled = legacyValue(fields, "codingAgentEnabled", m.CodingAgentEnabled, types.BoolValue(a.CodingAgentEnabled))
+	m.LinearAgentEnabled = legacyValue(fields, "linearAgentEnabled", m.LinearAgentEnabled, types.BoolValue(a.LinearAgentEnabled))
+	m.RestrictAgentInvocationToMembers = legacyValue(fields, "restrictAgentInvocationToMembers", m.RestrictAgentInvocationToMembers, types.BoolPointerValue(a.RestrictAgentInvocationToMembers))
 
-	m.SlackProjectChannelsEnabled = types.BoolValue(a.SlackProjectChannelsEnabled)
+	m.SlackProjectChannelsEnabled = legacyValue(fields, "slackProjectChannelsEnabled", m.SlackProjectChannelsEnabled, types.BoolValue(a.SlackProjectChannelsEnabled))
 	m.SlackProjectChannelPrefix = stringOrNull(a.SlackProjectChannelPrefix)
-	m.SlackAutoCreateProjectChannel = types.BoolValue(a.SlackAutoCreateProjectChannel)
-	m.SlackProjectChannelIntegrationID = refID(a.SlackProjectChannelIntegration)
+	m.SlackAutoCreateProjectChannel = legacyValue(fields, "slackAutoCreateProjectChannel", m.SlackAutoCreateProjectChannel, types.BoolValue(a.SlackAutoCreateProjectChannel))
+	m.SlackProjectChannelIntegrationID = keepCleared(m.SlackProjectChannelIntegrationID, refID(a.SlackProjectChannelIntegration))
 
-	m.SecuritySettingsJSON = jsonAttr(a.SecuritySettings)
-	m.AuthSettingsJSON = jsonAttr(a.AuthSettings)
+	m.SecuritySettingsJSON = selectedSettings(m.SecuritySettingsJSON, a.SecuritySettings)
+	m.AuthSettingsJSON = selectedSettings(m.AuthSettingsJSON, a.AuthSettings)
 	m.ThemeSettingsJSON = jsonAttr(a.ThemeSettings)
-	m.CodingAgentSettingsJSON = jsonAttr(a.CodingAgentSettings)
-	m.LinearAgentSettingsJSON = jsonAttr(a.LinearAgentSettings)
+	m.CodingAgentSettingsJSON = legacyValue(fields, "codingAgentSettings", m.CodingAgentSettingsJSON, jsonAttr(a.CodingAgentSettings))
+	m.LinearAgentSettingsJSON = legacyValue(fields, "linearAgentSettings", m.LinearAgentSettingsJSON, jsonAttr(a.LinearAgentSettings))
 	m.CustomersConfigurationJSON = jsonAttr(a.CustomersConfiguration)
 
 	restrictions, err := ipRestrictionsAttr(a.IPRestrictions)
 	if err != nil {
 		return err
 	}
-	m.IPRestrictionsJSON = restrictions
+	m.IPRestrictionsJSON = legacyValue(fields, "ipRestrictions", m.IPRestrictionsJSON, restrictions)
 	return nil
 }
 
-// input builds the OrganizationUpdateInput. Nothing is ever cleared: an
+// input builds OrganizationUpdateInput. An empty reference is a clear. An
 // attribute the config omits keeps its live value, which is the whole point of
 // every attribute being Optional + Computed here.
 func (m *workspaceSettingsModel) input(ctx context.Context) (map[string]any, error) {
 	in := map[string]any{}
 
 	putString(in, "name", m.Name, false)
+	putBool(in, "suggestedBranchNameEnabled", m.SuggestedBranchNameEnabled, false)
 	putString(in, "urlKey", m.URLKey, false)
 	putString(in, "logoUrl", m.LogoURL, false)
 
@@ -336,7 +349,7 @@ func (m *workspaceSettingsModel) input(ctx context.Context) (map[string]any, err
 	putBool(in, "generatedUpdatesEnabled", m.GeneratedUpdatesEnabled, false)
 
 	putString(in, "defaultHomeView", m.DefaultHomeView, false)
-	putString(in, "defaultHomeViewTargetId", m.DefaultHomeViewTargetID, false)
+	putRef(in, "defaultHomeViewTargetId", m.DefaultHomeViewTargetID)
 	putString(in, "defaultFeedSummarySchedule", m.DefaultFeedSummarySchedule, false)
 
 	putString(in, "pullRequestIssueMode", m.PullRequestIssueMode, false)
@@ -369,7 +382,7 @@ func (m *workspaceSettingsModel) input(ctx context.Context) (map[string]any, err
 	putBool(in, "slackProjectChannelsEnabled", m.SlackProjectChannelsEnabled, false)
 	putString(in, "slackProjectChannelPrefix", m.SlackProjectChannelPrefix, false)
 	putBool(in, "slackAutoCreateProjectChannel", m.SlackAutoCreateProjectChannel, false)
-	putString(in, "slackProjectChannelIntegrationId", m.SlackProjectChannelIntegrationID, false)
+	putRef(in, "slackProjectChannelIntegrationId", m.SlackProjectChannelIntegrationID)
 
 	putBool(in, "slaEnabled", m.SLAEnabled, false)
 	putBool(in, "oauthAppReview", m.OAuthAppReview, false)
@@ -414,12 +427,16 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 			MarkdownDescription: desc, Optional: true, Computed: true, PlanModifiers: keepFloat(),
 		}
 	}
-	optJSON := func(desc string) schema.Attribute {
+	optJSON := func(desc string, rules ...validator.String) schema.Attribute {
+		if rules == nil {
+			rules = []validator.String{jsonObjectValidator{}}
+		}
 		return schema.StringAttribute{
 			MarkdownDescription: desc,
 			Optional:            true,
 			Computed:            true,
 			CustomType:          jsontypes.NormalizedType{},
+			Validators:          rules,
 			PlanModifiers:       keepJSON(),
 		}
 	}
@@ -429,12 +446,10 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages the settings of the Linear workspace the API key belongs to.\n\n" +
-			"This is a singleton and **manage-not-create**: applying it adopts the existing workspace rather than " +
-			"creating one, and destroying the resource only drops it from state — no workspace is deleted and no " +
-			"setting is reset. Declare it at most once per provider instance.\n\n" +
-			"Every attribute is optional and computed: whatever the configuration leaves out keeps its live value. " +
-			"With this many settings on one resource, the alternative would be an apply that silently resets an " +
-			"entire workspace.\n\n" +
+			"Declare this singleton at most once per provider instance. The first apply reads the existing workspace " +
+			"and updates only settings that differ. Refresh and updates verify the workspace ID in state. " +
+			"Destroy only drops management. The workspace and settings stay intact.\n\n" +
+			"Each setting is optional. Omit a setting to leave it unchanged. The provider cannot detect drift on write-only settings.\n\n" +
 			"Member invitation, team-creation and label-management restrictions moved into `security_settings_json` " +
 			"on Linear's side; they are exposed there and nowhere else, so there is exactly one way in.",
 		Attributes: map[string]schema.Attribute{
@@ -447,6 +462,7 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 			"url_key":  optString("URL slug of the workspace — the `<key>` in `linear.app/<key>`. Changing it breaks existing links."),
 			"logo_url": optString("URL of the workspace logo."),
 
+			"suggested_branch_name_enabled": optBool("Include a suggested Git branch name when copying an issue or opening it in a coding tool."),
 			"git_branch_format": optString("Template Linear generates git branch names from, e.g. " +
 				"`{teamKey}/{issueIdentifier}-{issueTitle}`."),
 			"git_linkback_messages_enabled":        optBool("Whether Linear comments a linkback on private repositories."),
@@ -485,16 +501,15 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 			},
 
 			"default_home_view":           optString("View new members land on, e.g. `activeIssues`, `myIssues`, `inbox`."),
-			"default_home_view_target_id": optString("UUID of the target when `default_home_view` points at a specific view."),
+			"default_home_view_target_id": optString("UUID of the target when `default_home_view` points at a specific view." + clearWithEmptyString),
 			"default_feed_summary_schedule": optString("How often the feed summary is generated, e.g. `daily`, " +
 				"`weekly`, `never`."),
 
-			"pull_request_issue_mode": optString("How Linear turns pull requests into issues — e.g. `disabled`, " +
-				"`enabled`, `readOnly`."),
+			"pull_request_issue_mode":   optString("How Linear handles pull requests without an issue. Use `off`, `suggest`, or `autoOnMerge`."),
 			"pull_request_tour_enabled": optBool("Whether the pull request tour is shown."),
 
 			"allowed_file_upload_content_types": schema.ListAttribute{
-				MarkdownDescription: "MIME types members may upload. An empty list allows everything.",
+				MarkdownDescription: "Allowed upload MIME types or patterns such as `application/pdf` and `text/*`. Setting this replaces the workspace list.",
 				Optional:            true,
 				Computed:            true,
 				ElementType:         types.StringType,
@@ -520,30 +535,28 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 			"coding_agent_enabled":         optBool("Whether the coding agent is enabled."),
 			"linear_agent_enabled":         optBool("Whether the Linear agent is enabled."),
 			"restrict_agent_invocation_to_members": optBool("Whether only workspace members — not guests — may " +
-				"invoke agents."),
+				"invoke agents. The public API accepts this value without reporting it back. Drift detection requires legacy read support."),
 
 			"slack_project_channels_enabled":       optBool("Whether Linear manages Slack channels for projects."),
 			"slack_project_channel_prefix":         optString("Prefix Linear gives generated Slack project channels."),
 			"slack_auto_create_project_channel":    optBool("Whether a Slack channel is created for every new project."),
-			"slack_project_channel_integration_id": optString("UUID of the Slack integration project channels are created through."),
+			"slack_project_channel_integration_id": optString("UUID of the Slack integration project channels are created through." + clearWithEmptyString),
 
-			"security_settings_json": optJSON("Workspace security settings as a JSON object — this is where " +
-				"member invitation, team creation and label management restrictions live now. Every value is " +
-				"the **minimum role** the setting requires rather than a boolean: `user` leaves it to every " +
-				"workspace member, `admin` restricts it to admins. The keys Linear reports are " +
-				"`invitationsRole`, `teamCreationRole`, `labelManagementRole`, `templateManagementRole` and " +
-				"`personalApiKeysRole`, e.g. " +
-				"`jsonencode({ invitationsRole = \"user\", teamCreationRole = \"admin\" })`. " +
-				"Compared semantically."),
-			"auth_settings_json":           optJSON("Authentication settings as a JSON object — SAML, SCIM and allowed auth services."),
+			"security_settings_json": optJSON("Minimum roles for workspace actions. Use role strings such as `user` or `admin`. Supported keys include "+
+				"`invitationsRole`, `teamCreationRole`, `labelManagementRole`, `templateManagementRole`, `personalApiKeysRole`, "+
+				"`adminManagementRole`, `pinnedViewManagementRole`, `agentGuidanceRole`, `automationManagementRole`, "+
+				"`apiSettingsRole`, `importRole`, `integrationCreationRole` and `workspaceInitiativesRole`. "+
+				"For example, `jsonencode({ invitationsRole = \"user\", teamCreationRole = \"admin\" })`. Only configured keys are compared.",
+				jsonObjectValidator{roles: []string{"admin", "app", "guest", "owner", "user"}}),
+			"auth_settings_json":           optJSON("Authentication settings as JSON. Supported inputs include `allowedAuthServices`, `disableAuthServiceBypass` and `hideNonPrimaryOrganizations`."),
 			"theme_settings_json":          optJSON("Workspace theme as a JSON object."),
 			"coding_agent_settings_json":   optJSON("Coding agent settings as a JSON object."),
 			"linear_agent_settings_json":   optJSON("Linear agent settings as a JSON object."),
 			"customers_configuration_json": optJSON("Linear Customers configuration as a JSON object."),
-			"ip_restrictions_json": optJSON("IP restrictions as a JSON array, e.g. " +
-				"`jsonencode([{ range = \"203.0.113.0/24\", type = \"allow\", enabled = true }])`. Each entry " +
-				"takes `range`, `type` and `enabled`, plus an optional `description`. Compared semantically, and " +
-				"an entry without a description is read back without the key."),
+			"ip_restrictions_json": optJSON("IP restrictions as a JSON array, e.g. "+
+				"`jsonencode([{ range = \"203.0.113.0/24\", type = \"allow\", enabled = true }])`. Each entry "+
+				"takes `range`, `type` and `enabled`, plus an optional `description`. Compared semantically, and "+
+				"an entry without a description is read back without the key.", ipRestrictionsValidator{}),
 
 			// Accepted by organizationUpdate but absent from the Organization type,
 			// so there is nothing to refresh them against. Optional, never Computed:
@@ -552,10 +565,11 @@ func (r *workspaceSettingsResource) Schema(_ context.Context, _ resource.SchemaR
 				"not report it back, so drift in this attribute cannot be detected."),
 			"oauth_app_review": writeOnlyBool("Whether OAuth applications need admin review before members may " +
 				"install them. **Write-only**, for the same reason as `sla_enabled`."),
-			"reduced_personal_information": writeOnlyBool("Whether Linear minimises the personal information it " +
-				"stores. **Write-only**, for the same reason as `sla_enabled`."),
+			"reduced_personal_information": writeOnlyBool("Whether Linear reduces the information it " +
+				"includes with customer support attachments. **Write-only**, for the same reason as `sla_enabled`."),
 		},
 	}
+	markLegacyInputs(&resp.Schema, internalWorkspaceInputs)
 }
 
 func (r *workspaceSettingsResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -571,18 +585,22 @@ func (r *workspaceSettingsResource) Create(ctx context.Context, req resource.Cre
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// No prior state on create — adoption sends whatever the configuration asks for.
-	r.apply(ctx, &plan, nil, &resp.Diagnostics, &resp.State)
+	// Adoption compares the configuration with the existing workspace.
+	unavailable := r.apply(ctx, &plan, nil, &resp.Diagnostics, &resp.State)
+	if resp.Private != nil {
+		unavailable.save(ctx, resp.Private, &resp.Diagnostics)
+	}
 }
 
 func (r *workspaceSettingsResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	resp.State = req.State
 	var state workspaceSettingsModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	raw, err := r.readOrganization(ctx)
+	raw, unavailable, err := r.readOrganization(ctx, &state, &resp.Diagnostics)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read Linear workspace settings", err.Error())
 		return
@@ -592,6 +610,9 @@ func (r *workspaceSettingsResource) Read(ctx context.Context, req resource.ReadR
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	if resp.Private != nil {
+		unavailable.save(ctx, resp.Private, &resp.Diagnostics)
+	}
 }
 
 func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -601,7 +622,14 @@ func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.Upd
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.apply(ctx, &plan, &prior, &resp.Diagnostics, &resp.State)
+	extra := updateLegacyFields(ctx, req.Private, &prior, &plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	unavailable := r.applyFields(ctx, &plan, &prior, extra, &resp.Diagnostics, &resp.State)
+	if resp.Private != nil {
+		unavailable.save(ctx, resp.Private, &resp.Diagnostics)
+	}
 }
 
 // Delete is a no-op beyond dropping the resource from state — destroying a
@@ -610,11 +638,19 @@ func (r *workspaceSettingsResource) Update(ctx context.Context, req resource.Upd
 func (r *workspaceSettingsResource) Delete(_ context.Context, _ resource.DeleteRequest, _ *resource.DeleteResponse) {
 }
 
-// ImportState adopts the workspace regardless of the id given, since the API key
-// already determines which workspace this is. `terraform import
-// linear_workspace_settings.this workspace` reads sensibly enough.
-func (r *workspaceSettingsResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+// ImportState accepts the historical placeholder ID, for example "workspace".
+// Resolve it here so every subsequent read can verify a real workspace ID.
+func (r *workspaceSettingsResource) ImportState(ctx context.Context, _ resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	var model workspaceSettingsModel
+	raw, _, err := r.readOrganization(ctx, &model, &resp.Diagnostics)
+	if err == nil {
+		err = model.decode(ctx, raw)
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to import Linear workspace settings", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }
 
 // apply pushes the configuration and writes back what the API returned.
@@ -629,7 +665,11 @@ func (r *workspaceSettingsResource) ImportState(ctx context.Context, req resourc
 // update of this resource fail regardless of what the configuration changed.
 // Diffing keeps the "an omitted attribute keeps its live value" promise while
 // sending nothing Linear can object to.
-func (r *workspaceSettingsResource) apply(ctx context.Context, plan, prior *workspaceSettingsModel, diags *diag.Diagnostics, state *tfsdk.State) {
+func (r *workspaceSettingsResource) apply(ctx context.Context, plan, prior *workspaceSettingsModel, diags *diag.Diagnostics, state *tfsdk.State) unavailableFields {
+	return r.applyFields(ctx, plan, prior, legacyFields(plan), diags, state)
+}
+
+func (r *workspaceSettingsResource) applyFields(ctx context.Context, plan, prior *workspaceSettingsModel, extra string, diags *diag.Diagnostics, state *tfsdk.State) (unavailable unavailableFields) {
 	in, err := plan.input(ctx)
 	if err != nil {
 		diags.AddError("Unable to build Linear workspace settings input", err.Error())
@@ -649,14 +689,33 @@ func (r *workspaceSettingsResource) apply(ctx context.Context, plan, prior *work
 		in = changedInput(in, before)
 	}
 
-	// Nothing moved: skip the mutation entirely and refresh from the API, so
-	// state still ends up holding what is live.
-	if len(in) == 0 {
-		raw, err := r.readOrganization(ctx)
-		if err != nil {
-			diags.AddError("Unable to read Linear workspace settings", err.Error())
+	// organizationUpdate has no ID argument. Check the credentials against
+	// prior state immediately before writing, even with refresh disabled.
+	// For adoption, compare only configured security and authentication keys.
+	live := workspaceSettingsModel{SecuritySettingsJSON: plan.SecuritySettingsJSON, AuthSettingsJSON: plan.AuthSettingsJSON}
+	if prior != nil {
+		if prior.ID.ValueString() == "" {
+			diags.AddError("Missing Linear workspace ID", "Import the intended workspace before updating its settings.")
 			return
 		}
+		live.ID = prior.ID
+	}
+	raw, unavailable, err := r.readOrganizationFields(ctx, extra, diags)
+	if err == nil {
+		err = live.decode(ctx, raw)
+	}
+	if err != nil {
+		diags.AddError("Unable to verify Linear workspace before applying settings", err.Error())
+		return
+	}
+	plan.ID = live.ID
+	before, err := live.input(ctx)
+	if err != nil {
+		diags.AddError("Unable to compare Linear workspace settings", err.Error())
+		return
+	}
+	in = changedInput(in, before)
+	if len(in) == 0 {
 		if err := plan.decode(ctx, raw); err != nil {
 			diags.AddError("Unable to read Linear workspace settings", err.Error())
 			return
@@ -665,13 +724,9 @@ func (r *workspaceSettingsResource) apply(ctx context.Context, plan, prior *work
 		return
 	}
 
-	doc := "mutation organizationUpdate($input: OrganizationUpdateInput!) {\n" +
-		"  organizationUpdate(input: $input) {\n    organization { " + organizationFields + " }\n  }\n}"
-
-	// The answer is discarded — see the read below. The document still selects
-	// the organization even so, which is what keeps the mutation's selection set
-	// under the same validation the read's is.
-	if err := r.client.Mutate(ctx, doc, map[string]any{"input": in}, nil); err != nil {
+	const doc = "mutation organizationUpdate($input: OrganizationUpdateInput!) {\n" +
+		"  organizationUpdate(input: $input) { success }\n}"
+	if _, err := mutationPayload(ctx, r.client, doc, map[string]any{"input": in}, "organizationUpdate"); err != nil {
 		diags.AddError("Unable to update Linear workspace settings", err.Error())
 		return
 	}
@@ -685,7 +740,7 @@ func (r *workspaceSettingsResource) apply(ctx context.Context, plan, prior *work
 	// produced inconsistent result after apply" — on a change that in fact
 	// landed, so the write is done and only the state write is lost. The same
 	// read the branch above already runs, now on both paths rather than one.
-	raw, err := r.readOrganization(ctx)
+	raw, unavailable, err = r.readOrganizationFields(ctx, extra, diags)
 	if err != nil {
 		diags.AddError("Unable to read Linear workspace settings after update", err.Error())
 		return
@@ -695,17 +750,48 @@ func (r *workspaceSettingsResource) apply(ctx context.Context, plan, prior *work
 		return
 	}
 	diags.Append(state.Set(ctx, plan)...)
+	return unavailable
 }
 
-func (r *workspaceSettingsResource) readOrganization(ctx context.Context) (json.RawMessage, error) {
-	doc := "query organization {\n  organization { " + organizationFields + " }\n}"
-	var data map[string]json.RawMessage
-	if err := r.client.Query(ctx, doc, nil, &data); err != nil {
-		return nil, err
+func (r *workspaceSettingsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	forgetUnavailable(ctx, &workspaceSettingsModel{}, &workspaceSettingsModel{}, req, resp)
+}
+
+func (m *workspaceSettingsModel) legacyValues() map[string]attr.Value {
+	return map[string]attr.Value{
+		"workingDays":                                       m.WorkingDays,
+		"generatedUpdatesEnabled":                           m.GeneratedUpdatesEnabled,
+		"aiAddonEnabled":                                    m.AIAddonEnabled,
+		"aiTelemetryEnabled":                                m.AITelemetryEnabled,
+		"agentAutomationEnabled":                            m.AgentAutomationEnabled,
+		"codeIntelligenceEnabled":                           m.CodeIntelligenceEnabled,
+		"codeIntelligenceRepository":                        m.CodeIntelligenceRepository,
+		"codingAgentEnabled":                                m.CodingAgentEnabled,
+		"linearAgentEnabled":                                m.LinearAgentEnabled,
+		"restrictAgentInvocationToMembers":                  m.RestrictAgentInvocationToMembers,
+		"slackProjectChannelsEnabled":                       m.SlackProjectChannelsEnabled,
+		"slackAutoCreateProjectChannel":                     m.SlackAutoCreateProjectChannel,
+		"codingAgentSettings":                               m.CodingAgentSettingsJSON,
+		"linearAgentSettings":                               m.LinearAgentSettingsJSON,
+		"ipRestrictions { range type enabled description }": m.IPRestrictionsJSON,
 	}
-	var raw json.RawMessage
-	if err := decodeField(data, "organization", &raw); err != nil {
-		return nil, err
-	}
-	return raw, nil
+}
+
+func (r *workspaceSettingsResource) readOrganization(ctx context.Context, model *workspaceSettingsModel, diags *diag.Diagnostics) (json.RawMessage, unavailableFields, error) {
+	return r.readOrganizationFields(ctx, legacyFields(model), diags)
+}
+
+func (r *workspaceSettingsResource) readOrganizationFields(ctx context.Context, extra string, diags *diag.Diagnostics) (json.RawMessage, unavailableFields, error) {
+	return readCompatible(r.client, organizationFields, extra, func(fields string) (json.RawMessage, error) {
+		doc := "query organization {\n  organization { " + fields + " }\n}"
+		var data map[string]json.RawMessage
+		if err := r.client.Query(ctx, doc, nil, &data); err != nil {
+			return nil, err
+		}
+		var raw json.RawMessage
+		if err := decodeField(data, "organization", &raw); err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}, diags)
 }

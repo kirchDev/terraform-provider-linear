@@ -12,7 +12,8 @@ import (
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
 
-const issueLabelDataSourceFields = `id name color description isGroup groupType parent { id } team { id }`
+const issueLabelDataSourceFields = `id name color description isGroup groupType retiredBy { id } parent { id } team { id }
+	archivedAt inheritedFrom { id } creator { id }`
 
 // One data source covers both label scopes: unlike the resources, a lookup does
 // not have to distinguish them — the read tells you which scope you got by
@@ -44,24 +45,39 @@ func NewLabelsDataSource() datasource.DataSource {
 	}
 }
 
-type labelDataSourceModel struct {
-	ID          types.String `tfsdk:"id"`
-	TeamID      types.String `tfsdk:"team_id"`
-	Name        types.String `tfsdk:"name"`
-	Color       types.String `tfsdk:"color"`
-	Description types.String `tfsdk:"description"`
-	IsGroup     types.Bool   `tfsdk:"is_group"`
-	GroupType   types.String `tfsdk:"group_type"`
-	ParentID    types.String `tfsdk:"parent_id"`
+type issueLabelDataSourceAttributes struct {
+	issueLabelAttributes
+	ArchivedAt    *string `json:"archivedAt"`
+	InheritedFrom *ref    `json:"inheritedFrom"`
+	Creator       *ref    `json:"creator"`
 }
 
-func (m *labelDataSourceModel) fill(a *issueLabelAttributes) {
+type labelDataSourceModel struct {
+	ID              types.String `tfsdk:"id"`
+	TeamID          types.String `tfsdk:"team_id"`
+	Name            types.String `tfsdk:"name"`
+	Color           types.String `tfsdk:"color"`
+	Description     types.String `tfsdk:"description"`
+	IsGroup         types.Bool   `tfsdk:"is_group"`
+	GroupType       types.String `tfsdk:"group_type"`
+	RetiredByID     types.String `tfsdk:"retired_by_id"`
+	ParentID        types.String `tfsdk:"parent_id"`
+	ArchivedAt      types.String `tfsdk:"archived_at"`
+	InheritedFromID types.String `tfsdk:"inherited_from_id"`
+	CreatorID       types.String `tfsdk:"creator_id"`
+}
+
+func (m *labelDataSourceModel) fill(a *issueLabelDataSourceAttributes) {
 	m.ID = types.StringValue(a.ID)
+	m.ArchivedAt = types.StringPointerValue(a.ArchivedAt)
+	m.InheritedFromID = refID(a.InheritedFrom)
+	m.CreatorID = refID(a.Creator)
 	m.Name = types.StringValue(a.Name)
 	m.Color = stringOrNull(a.Color)
 	m.Description = types.StringPointerValue(a.Description)
 	m.IsGroup = types.BoolValue(a.IsGroup)
 	m.GroupType = types.StringPointerValue(a.GroupType)
+	m.RetiredByID = refID(a.RetiredBy)
 	m.ParentID = refID(a.Parent)
 	m.TeamID = refID(a.Team)
 }
@@ -73,9 +89,12 @@ func readLabel(ctx context.Context, c *client.Client, m *labelDataSourceModel) e
 		if err := e.read(ctx, c, m.ID.ValueString(), &raw); err != nil {
 			return err
 		}
-		var a issueLabelAttributes
+		var a issueLabelDataSourceAttributes
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return err
+		}
+		if a.ID != m.ID.ValueString() || (!matchesLookup(a.Team, a.Name, m.TeamID, m.Name)) {
+			return fmt.Errorf("the Linear API returned a different label")
 		}
 		m.fill(&a)
 		return nil
@@ -85,12 +104,8 @@ func readLabel(ctx context.Context, c *client.Client, m *labelDataSourceModel) e
 		return fmt.Errorf("set either id or name")
 	}
 
-	filter := map[string]any{"name": map[string]any{"eq": m.Name.ValueString()}}
-	if !m.TeamID.IsNull() && m.TeamID.ValueString() != "" {
-		filter["team"] = map[string]any{"id": map[string]any{"eq": m.TeamID.ValueString()}}
-	}
-
-	var labels []issueLabelAttributes
+	filter := lookupFilter(m.TeamID, m.Name)
+	var labels []issueLabelDataSourceAttributes
 	err := connection(ctx, c, "issueLabels", "$filter: IssueLabelFilter", "filter: $filter",
 		issueLabelDataSourceFields, map[string]any{"filter": filter}, &labels)
 	if err != nil {
@@ -102,27 +117,22 @@ func readLabel(ctx context.Context, c *client.Client, m *labelDataSourceModel) e
 	if len(labels) > 1 {
 		return fmt.Errorf("%d labels are named %q — set team_id to say which one", len(labels), m.Name.ValueString())
 	}
+	if labels[0].ID == "" || !matchesLookup(labels[0].Team, labels[0].Name, m.TeamID, m.Name) {
+		return fmt.Errorf("the Linear API did not return a unique matching label")
+	}
 	m.fill(&labels[0])
 	return nil
 }
 
 type labelsDataSourceModel struct {
-	TeamID types.String           `tfsdk:"team_id"`
-	Labels []labelDataSourceModel `tfsdk:"labels"`
+	IncludeArchived types.Bool             `tfsdk:"include_archived"`
+	TeamID          types.String           `tfsdk:"team_id"`
+	Labels          []labelDataSourceModel `tfsdk:"labels"`
 }
 
 func readLabels(ctx context.Context, c *client.Client, m *labelsDataSourceModel) error {
-	params, args := "", ""
-	var vars map[string]any
-	if !m.TeamID.IsNull() && m.TeamID.ValueString() != "" {
-		params, args = "$filter: IssueLabelFilter", "filter: $filter"
-		vars = map[string]any{"filter": map[string]any{
-			"team": map[string]any{"id": map[string]any{"eq": m.TeamID.ValueString()}},
-		}}
-	}
-
-	var labels []issueLabelAttributes
-	if err := connection(ctx, c, "issueLabels", params, args, issueLabelDataSourceFields, vars, &labels); err != nil {
+	var labels []issueLabelDataSourceAttributes
+	if err := filteredConnection(ctx, c, "issueLabels", issueLabelDataSourceFields, "IssueLabelFilter", lookupFilter(m.TeamID, types.StringNull()), m.IncludeArchived.ValueBool(), &labels); err != nil {
 		return err
 	}
 	m.Labels = make([]labelDataSourceModel, 0, len(labels))
@@ -136,6 +146,9 @@ func readLabels(ctx context.Context, c *client.Client, m *labelsDataSourceModel)
 
 func labelDataSourceAttributeSchema(computedOnly bool) map[string]schema.Attribute {
 	attrs := map[string]schema.Attribute{
+		"archived_at":       schema.StringAttribute{MarkdownDescription: "When this record was archived, if applicable.", Computed: true},
+		"inherited_from_id": schema.StringAttribute{MarkdownDescription: "UUID of the source record when this setting was inherited.", Computed: true},
+		"creator_id":        schema.StringAttribute{MarkdownDescription: "UUID of the user who created the record.", Computed: true},
 		"id": schema.StringAttribute{
 			MarkdownDescription: "UUID of the label.",
 			Computed:            true,
@@ -154,6 +167,10 @@ func labelDataSourceAttributeSchema(computedOnly bool) map[string]schema.Attribu
 		},
 		"description": schema.StringAttribute{
 			MarkdownDescription: "Description of the label.",
+			Computed:            true,
+		},
+		"retired_by_id": schema.StringAttribute{
+			MarkdownDescription: "UUID of the member who retired this label, when reported.",
 			Computed:            true,
 		},
 		"is_group": schema.BoolAttribute{
@@ -203,6 +220,7 @@ func labelsDataSourceSchema() schema.Schema {
 	return schema.Schema{
 		MarkdownDescription: "Lists issue labels, either of one team or of the whole workspace.",
 		Attributes: map[string]schema.Attribute{
+			"include_archived": includeArchivedAttribute(),
 			"team_id": schema.StringAttribute{
 				MarkdownDescription: "UUID of the team to list labels for. Leave unset to list every label in " +
 					"the workspace.",

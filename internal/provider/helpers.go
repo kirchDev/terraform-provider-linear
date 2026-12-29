@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
+
+var lowercaseUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // resourceClient unwraps the *client.Client the provider handed down. A nil
 // ProviderData is normal — the framework calls Configure before the provider is

@@ -3,12 +3,12 @@
 page_title: "linear_git_automation_target_branch Resource - linear"
 subcategory: ""
 description: |-
-  Manages a target branch pattern for a Linear team's git automation. Reference it from linear_git_automation_state.target_branch_id to scope automation rules to pull requests against branches matching this pattern.
+  Manages a target branch pattern for a Linear team's git automation. Reference it from linear_git_automation_state.target_branch_id to scope automation rules to pull requests against branches matching this pattern. Linear only exposes a branch through its rules. Link a rule before importing by UUID. When no rule references a branch, refresh warns and retains its last known values. Drift detection resumes once a rule references the branch. Linear deletes linked rules with a branch. Destroy requires confirmed team administration access and stops if any rule, including an archived one, still references the branch.
 ---
 
 # linear_git_automation_target_branch (Resource)
 
-Manages a target branch pattern for a Linear team's git automation. Reference it from `linear_git_automation_state.target_branch_id` to scope automation rules to pull requests against branches matching this pattern.
+Manages a target branch pattern for a Linear team's git automation. Reference it from `linear_git_automation_state.target_branch_id` to scope automation rules to pull requests against branches matching this pattern. Linear only exposes a branch through its rules. Link a rule before importing by UUID. When no rule references a branch, refresh warns and retains its last known values. Drift detection resumes once a rule references the branch. Linear deletes linked rules with a branch. Destroy requires confirmed team administration access and stops if any rule, including an archived one, still references the branch.
 
 ## Example Usage
 
@@ -35,7 +35,7 @@ resource "linear_git_automation_target_branch" "release" {
 
 ### Optional
 
-- `is_regex` (Boolean) Whether `branch_pattern` is a regular expression rather than an exact branch name.
+- `is_regex` (Boolean) Whether `branch_pattern` is a regular expression rather than an exact branch name. Linear uses RE2 and allows a partial match.
 
 ### Read-Only
 

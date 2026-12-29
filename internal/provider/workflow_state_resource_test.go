@@ -1,21 +1,26 @@
 package provider
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
-// `duplicate` is the whole point of typing workflow_state.type as a string. The
-// community provider models it as an enum without that value, which leaves every
-// team's Duplicate state unmanageable. This test is here so nobody "tidies" the
-// attribute into an enum later.
-func TestAccWorkflowState_duplicateTypeIsManageable(t *testing.T) {
+// A reserved status can be imported but cannot be edited or archived.
+// A new status, including a replacement in another team, cannot use it.
+func TestAccWorkflowState_duplicateTypeIsReadOnly(t *testing.T) {
 	mock := newLinearMock()
 	srv := mock.server(t)
-
-	const config = `
+	const id = "00000000-0000-4000-8000-000000000123"
+	const address = "linear_workflow_state.duplicate"
+	mock.seed("workflowState", id, map[string]any{
+		"name": "Duplicate", "color": "#95a2b3", "type": "duplicate", "position": 1.0,
+		"team": map[string]any{"id": "00000000-0000-4000-8000-000000000999"},
+	})
+	config := providerConfig(srv.URL) + `
 resource "linear_workflow_state" "duplicate" {
   team_id = "00000000-0000-4000-8000-000000000999"
   name    = "Duplicate"
@@ -23,32 +28,82 @@ resource "linear_workflow_state" "duplicate" {
   type    = "duplicate"
 }
 `
-
+	invalid := regexp.MustCompile("Unassignable Linear status type")
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{
-				Config: providerConfig(srv.URL) + config,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("linear_workflow_state.duplicate", "type", "duplicate"),
-					resource.TestCheckResourceAttr("linear_workflow_state.duplicate", "name", "Duplicate"),
-					resource.TestCheckResourceAttrSet("linear_workflow_state.duplicate", "id"),
-				),
-			},
-			{
-				Config: providerConfig(srv.URL) + config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-			},
-			{
-				ResourceName:      "linear_workflow_state.duplicate",
-				ImportState:       true,
-				ImportStateVerify: true,
-				Config:            providerConfig(srv.URL) + config,
-			},
+			{Config: config, ExpectError: invalid},
+			{Config: strings.Replace(config, `"duplicate"`+"\n}", `"triage"`+"\n}", 1), ExpectError: invalid},
+			{Config: config, ResourceName: address, ImportState: true, ImportStateId: id, ImportStatePersist: true},
+			{Config: config, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+			{Config: strings.Replace(config, "000999", "000998", 1), ExpectError: invalid},
+			{Config: strings.Replace(config, "#95a2b3", "#5e6ad2", 1), ExpectError: regexp.MustCompile("Cannot edit a protected Linear workflow state")},
 		},
 	})
+	if len(mock.updateInputs("workflowState")) != 0 || mock.count("workflowState") != 1 {
+		t.Error("a protected workflow state was changed or archived")
+	}
+}
+
+func TestAccWorkflowStateInheritedStatusStaysOnParent(t *testing.T) {
+	mock := newLinearMock()
+	srv := mock.server(t)
+	mock.seed("workflowState", "inherited", map[string]any{
+		"name": "Doing", "color": "#f2c94c", "type": "started", "position": 1.0,
+		"team": map[string]any{"id": "child"}, "inheritedFrom": map[string]any{"id": "parent-state"},
+	})
+	const address = "linear_workflow_state.inherited"
+	config := providerConfig(srv.URL) + `
+resource "linear_workflow_state" "inherited" {
+  team_id = "child"
+  name = "Doing"
+  color = "#f2c94c"
+  type = "started"
+}
+`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, ResourceName: address, ImportState: true, ImportStateId: "inherited", ImportStatePersist: true},
+			{Config: config, Check: resource.TestCheckResourceAttr(address, "inherited_from_id", "parent-state")},
+			{Config: strings.Replace(config, "Doing", "Renamed", 1), ExpectError: regexp.MustCompile("Cannot edit a protected Linear workflow state")},
+		},
+	})
+	if len(mock.updateInputs("workflowState")) != 0 || mock.count("workflowState") != 1 {
+		t.Error("an inherited workflow state was changed or archived")
+	}
+}
+
+func TestAccProjectStatusPausedIsImportOnly(t *testing.T) {
+	mock := newLinearMock()
+	srv := mock.server(t)
+	const id = "00000000-0000-4000-8000-000000000124"
+	const address = "linear_project_status.paused"
+	mock.seed("projectStatus", id, map[string]any{"name": "Paused", "color": "#95a2b3", "type": "paused", "position": 1.0, "indefinite": true})
+	config := providerConfig(srv.URL) + `
+resource "linear_project_status" "paused" {
+  name     = "Paused"
+  position = 1
+  color    = "#95a2b3"
+  type     = "paused"
+}
+`
+	invalid := regexp.MustCompile("Unassignable Linear status type")
+	modern := strings.Replace(config, `type     = "paused"`, `type     = "planned"`, 1)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, ExpectError: invalid},
+			{Config: config, ResourceName: address, ImportState: true, ImportStateId: id, ImportStatePersist: true},
+			{Config: config, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
+			{Config: strings.Replace(config, "#95a2b3", "#5e6ad2", 1), Check: resource.TestCheckResourceAttr(address, "indefinite", "true")},
+			{Config: modern, Check: resource.TestCheckResourceAttr(address, "type", "planned")},
+			{Config: config, ExpectError: invalid},
+		},
+	})
+	if writes := mock.updateInputs("projectStatus"); len(writes) != 2 || len(writes[0]) != 1 || writes[1]["type"] != "planned" {
+		t.Fatalf("unexpected writes: %v", writes)
+	}
 }
 
 // Changing the type or the team has to replace the state: Linear's

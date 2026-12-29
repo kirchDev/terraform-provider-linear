@@ -26,3 +26,51 @@ jobs:
   go:
     name: Go
     uses: kirchDev/workflows/.github/workflows/_ci-go.yml@0a717ed55ff19ce24c100bf33d61e99d1392c9ab # v0.28.0
+
+  # Keep the quick metadata check independent of the SDK and CLI downloads.
+  graphql:
+    name: Linear GraphQL contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      GOMAXPROCS: '3'
+      GOFLAGS: -p=3
+      GOTOOLCHAIN: local
+      CHECKPOINT_DISABLE: '1'
+      TF_ACC_PROVIDER_HOST: registry.opentofu.org
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+      - name: Prepare locked dependencies and the pinned Linear SDK schema
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          go mod download
+          go mod verify
+          bash scripts/fetch-schema.sh --pinned
+      - name: Verify the OpenTofu CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL --retry 3 'https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_linux_amd64.zip' -o tofu.zip
+          echo '0d0db2d476be176904cb4f3052560ee9ca2c85cf6c8d707186988ffd4ef18bea  tofu.zip' | sha256sum --check
+          unzip -q tofu.zip tofu -d linear-cli
+      - name: Validate provider requests to local mock servers
+        env:
+          TF_ACC_TERRAFORM_PATH: ${{ runner.temp }}/linear-cli/tofu
+          GOPROXY: 'off'
+        run: pnpm check:api

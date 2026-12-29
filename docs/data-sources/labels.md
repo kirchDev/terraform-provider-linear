@@ -25,6 +25,7 @@ data "linear_labels" "engineering" {
 
 ### Optional
 
+- `include_archived` (Boolean) Include archived records. Defaults to `false`.
 - `team_id` (String) UUID of the team to list labels for. Leave unset to list every label in the workspace.
 
 ### Read-Only
@@ -36,11 +37,15 @@ data "linear_labels" "engineering" {
 
 Read-Only:
 
+- `archived_at` (String) When this record was archived, if applicable.
 - `color` (String) Colour of the label as a hex string.
+- `creator_id` (String) UUID of the user who created the record.
 - `description` (String) Description of the label.
 - `group_type` (String) Selection mode of a label group, `singleSelect` or `multiSelect`. Null for a regular label, and for a group created before Linear had the setting.
 - `id` (String) UUID of the label.
+- `inherited_from_id` (String) UUID of the source record when this setting was inherited.
 - `is_group` (Boolean) Whether the label is a group other labels nest under.
 - `name` (String) Name of the label.
 - `parent_id` (String) UUID of the parent label group.
+- `retired_by_id` (String) UUID of the member who retired this label, when reported.
 - `team_id` (String) UUID of the team the label is scoped to, null for a workspace label.

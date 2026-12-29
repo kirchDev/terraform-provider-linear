@@ -11,38 +11,37 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-// teamTypeFields is what `type Team` exposes, copied from Linear's own SDL —
-// `bash scripts/fetch-schema.sh`, then:
-//
-//	awk '/^type Team implements Node \{/,/^\}/' .linear-schema.graphql |
-//	  grep -E '^  [a-zA-Z]+(\(|:)' | sed 's/(.*//;s/:.*//'
-//
-// It is a snapshot of the API's contract, not a restatement of what the provider
-// selects, which is the whole point: the two can disagree, and when they do this
-// is what says so. The schema file itself is ~1.2 MB and gitignored, so the list
-// is committed here rather than read at test time.
+// The public SDK Team fields used by the mock's selection guard.
+// The contract test compares this snapshot with the pinned SDK schema.
+// Composite fields include the return type because they need a sub-selection.
 const teamTypeFields = `
-	activeCycle aiDiscussionSummariesEnabled aiThreadSummariesEnabled allMembersCanJoin
-	ancestors archivedAt autoArchivePeriod autoCloseChildIssues autoCloseParentIssues
-	autoClosePeriod autoCloseStateId children color createdAt currentProgress
-	cycleCalenderUrl cycleCooldownTime cycleDuration cycleIssueAutoAssignCompleted
-	cycleIssueAutoAssignStarted cycleLockToActive cycleStartDay cycles cyclesEnabled
-	defaultIssueEstimate defaultIssueState defaultProjectTemplate defaultTemplateForMembers
-	defaultTemplateForMembersId defaultTemplateForNonMembers defaultTemplateForNonMembersId
-	description displayName draftWorkflowState facets gitAutomationStates groupIssueHistory
-	icon id inheritIssueEstimation inheritSlackAutoCreateProjectChannel
-	inheritWorkflowStatuses initiativesEnabled integrationsSettings inviteHash issueCount
-	issueEstimationAllowZero issueEstimationExtended issueEstimationType
-	issueOrderingNoPriorityFirst issueSortOrderDefaultToBottom issues joinByDefault key
-	labels ledInitiativeCount markedAsDuplicateWorkflowState members membership memberships
-	mergeWorkflowState mergeableWorkflowState name organization parent pinnedResources posts
-	private progressHistory projects protectedBy protectedById releasePipelines
-	requirePriorityToLeaveTriage resourceSections restrictedBy restrictedById retiredAt
-	reviewWorkflowState scimGroupName scimManaged securitySettings
-	setIssueSortOrderOnStateChange slackAutoCreateProjectChannel slackIssueComments
-	slackIssueStatuses slackNewIssue startWorkflowState states templates timezone
-	triageEnabled triageIssueState triageResponsibility upcomingCycleCount updatedAt
-	visibility webhooks
+	activeCycle{Cycle} aiDiscussionSummariesEnabled aiThreadSummariesEnabled
+	allMembersCanJoin archivedAt autoArchivePeriod autoCloseChildIssues autoCloseParentIssues
+	autoClosePeriod autoCloseStateId color createdAt cycleCalenderUrl cycleCooldownTime
+	cycleDuration cycleIssueAutoAssignCompleted cycleIssueAutoAssignStarted cycleLockToActive
+	cycleStartDay cycles{CycleConnection!} cyclesEnabled defaultIssueEstimate
+	defaultIssueState{WorkflowState} defaultProjectTemplate{Template}
+	defaultTemplateForMembers{Template} defaultTemplateForMembersId
+	defaultTemplateForNonMembers{Template} defaultTemplateForNonMembersId description
+	displayName draftWorkflowState{WorkflowState}
+	gitAutomationStates{GitAutomationStateConnection!} groupIssueHistory icon id
+	inheritIssueEstimation inheritWorkflowStatuses initiativesEnabled
+	integrationsSettings{IntegrationsSettings} inviteHash issueCount issueEstimationAllowZero
+	issueEstimationExtended issueEstimationType issueOrderingNoPriorityFirst
+	issueSortOrderDefaultToBottom issues{IssueConnection!} key labels{IssueLabelConnection!}
+	ledInitiativeCount loops{WorkflowDefinitionConnection!}
+	markedAsDuplicateWorkflowState{WorkflowState} members{UserConnection!}
+	membership{TeamMembership} memberships{TeamMembershipConnection!}
+	mergeWorkflowState{WorkflowState} mergeableWorkflowState{WorkflowState} name
+	organization{Organization!} parent{Team} pinnedResources{[TeamPinnedResource!]!} private
+	projects{ProjectConnection!} releasePipelines{ReleasePipelineConnection!}
+	requirePriorityToLeaveTriage resourceSections{[TeamResourceSection!]!} retiredAt
+	reviewWorkflowState{WorkflowState} scimGroupName scimManaged securitySettings
+	setIssueSortOrderOnStateChange slackIssueComments slackIssueStatuses slackNewIssue
+	startWorkflowState{WorkflowState} states{WorkflowStateConnection!}
+	templates{TemplateConnection!} timezone triageEnabled triageIssueState{WorkflowState}
+	triageResponsibility{TriageResponsibility} upcomingCycleCount updatedAt viewerCanJoin
+	viewerCanLeave viewerMembership{TeamMembership} visibility webhooks{WebhookConnection!}
 `
 
 // The team read selected issueSharingEnabled, which type Team does not have.

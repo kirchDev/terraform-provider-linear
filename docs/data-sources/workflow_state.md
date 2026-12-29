@@ -34,7 +34,9 @@ data "linear_workflow_state" "done" {
 
 ### Read-Only
 
+- `archived_at` (String) When this record was archived, if applicable.
 - `color` (String) Colour of the state as a hex string.
 - `description` (String) Description of the state.
+- `inherited_from_id` (String) UUID of the source record when this setting was inherited.
 - `position` (Number) Sort position of the state within its category.
 - `type` (String) Category the state belongs to — `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled` or `duplicate`.

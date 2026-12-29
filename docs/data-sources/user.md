@@ -3,12 +3,12 @@
 page_title: "linear_user Data Source - linear"
 subcategory: ""
 description: |-
-  Looks up a Linear user by UUID or email — the usual way to resolve the user_id a linear_team_membership or linear_triage_responsibility needs.
+  Looks up a Linear user by UUID or email, including disabled accounts. Check active before using a result. This is the usual way to resolve the user_id a linear_team_membership or linear_triage_responsibility needs.
 ---
 
 # linear_user (Data Source)
 
-Looks up a Linear user by UUID or email — the usual way to resolve the `user_id` a `linear_team_membership` or `linear_triage_responsibility` needs.
+Looks up a Linear user by UUID or email, including disabled accounts. Check `active` before using a result. This is the usual way to resolve the `user_id` a `linear_team_membership` or `linear_triage_responsibility` needs.
 
 ## Example Usage
 
@@ -23,16 +23,26 @@ data "linear_user" "alice" {
 
 ### Optional
 
-- `email` (String) Email address of the user. Set either this or `id`.
+- `email` (String) Email address of the user. Set either this or `id`. This address is visible in plans and state. Mark outputs that contain email addresses as `sensitive` and restrict access to state.
 - `id` (String) UUID of the user. Set either this or `email`.
 
 ### Read-Only
 
 - `active` (Boolean) Whether the account is active rather than deactivated.
 - `admin` (Boolean) Whether the user is a workspace admin.
+- `app` (Boolean) Whether this account represents an application.
+- `archived_at` (String) When this record was archived, if applicable.
 - `avatar_url` (String) URL of the user's avatar.
+- `can_access_any_public_team` (Boolean) Whether this user has access to all public teams.
+- `disable_reason` (String) Reason an account is disabled, if reported by Linear. Inactivity can have several causes.
 - `display_name` (String) Short name Linear shows the user under.
 - `guest` (Boolean) Whether the user is a guest, seeing only the teams they were invited to.
+- `is_assignable` (Boolean) Whether this user can be assigned issues.
+- `is_me` (Boolean) Whether this is the user authenticated by the provider.
+- `is_mentionable` (Boolean) Whether this user can be mentioned.
 - `name` (String) Full name of the user.
+- `owner` (Boolean) Whether the user owns the workspace.
+- `supports_agent_sessions` (Boolean) Whether this user supports agent sessions.
 - `timezone` (String) Timezone the user works in.
+- `title` (String) Job title, when available.
 - `url` (String) URL of the user's Linear profile.

@@ -13,8 +13,7 @@ resource "linear_custom_view" "in_review" {
   })
 }
 
-# Set a different filter to make it a project, initiative or feed view — exactly
-# one of the four may be set.
+# Use at most one filter. Omit all filters to create an unfiltered issue view.
 resource "linear_custom_view" "active_projects" {
   name   = "Active projects"
   shared = true

@@ -6,8 +6,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -18,7 +16,7 @@ import (
 // namespace.
 var projectLabelEntity = entity{
 	name:   "projectLabel",
-	fields: `id name color description isGroup parent { id } team { id }`,
+	fields: `id name color description isGroup groupType parent { id } team { id }`,
 }
 
 // NewProjectLabelResource returns a new linear_project_label resource.
@@ -39,6 +37,8 @@ type projectLabelModel struct {
 	Color       types.String `tfsdk:"color"`
 	Description types.String `tfsdk:"description"`
 	IsGroup     types.Bool   `tfsdk:"is_group"`
+	GroupType   types.String `tfsdk:"group_type"`
+	RetiredAt   types.String `tfsdk:"retired_at"`
 	ParentID    types.String `tfsdk:"parent_id"`
 }
 
@@ -54,6 +54,7 @@ func (m *projectLabelModel) decode(_ context.Context, raw json.RawMessage) error
 	m.Color = stringOrNull(a.Color)
 	m.Description = types.StringPointerValue(a.Description)
 	m.IsGroup = types.BoolValue(a.IsGroup)
+	m.GroupType = types.StringPointerValue(a.GroupType)
 	m.ParentID = keepCleared(m.ParentID, refID(a.Parent))
 	m.TeamID = refID(a.Team)
 	return nil
@@ -66,8 +67,10 @@ func (m *projectLabelModel) input(_ context.Context, forUpdate bool) map[string]
 	putString(in, "color", m.Color, false)
 	putString(in, "description", m.Description, false)
 	putRef(in, "parentId", m.ParentID)
+	putString(in, "groupType", m.GroupType, false)
+	putRetirement(in, m.RetiredAt)
+	putBool(in, "isGroup", m.IsGroup, false)
 	if !forUpdate {
-		putBool(in, "isGroup", m.IsGroup, false)
 		putString(in, "teamId", m.TeamID, false)
 	}
 	return in
@@ -99,14 +102,6 @@ func groupableLabelSchema(kind string, teamScoped bool) schema.Schema {
 			Computed:            true,
 			PlanModifiers:       keepString(),
 		},
-		"is_group": schema.BoolAttribute{
-			MarkdownDescription: "Whether the label is a group other labels nest under. Changing this replaces " +
-				"the label.",
-			Optional:      true,
-			Computed:      true,
-			Default:       booldefault.StaticBool(false),
-			PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()},
-		},
 		"parent_id": schema.StringAttribute{
 			MarkdownDescription: "UUID of the parent label group this label nests under." + clearWithEmptyString,
 			Optional:            true,
@@ -115,6 +110,7 @@ func groupableLabelSchema(kind string, teamScoped bool) schema.Schema {
 		},
 	}
 
+	addLabelSettings(attrs)
 	desc := "Manages a " + kind + " label in Linear. " + kind + " labels are their own entity with their own " +
 		"mutations — they are not issue labels applied to " + kind + "s."
 	if teamScoped {
