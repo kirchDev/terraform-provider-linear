@@ -15,7 +15,9 @@ import (
 
 const customViewDataSourceFields = `id name description icon color shared modelName
 	filterData projectFilterData initiativeFilterData feedItemFilterData
-	team { id } owner { id }`
+	team { id } owner { id }
+	archivedAt creator { id } slugId filterTimezone
+	organizationViewPreferences { id }`
 
 // NewCustomViewDataSource returns a new linear_custom_view data source.
 func NewCustomViewDataSource() datasource.DataSource {
@@ -43,6 +45,15 @@ func NewCustomViewsDataSource() datasource.DataSource {
 	}
 }
 
+type customViewDataSourceAttributes struct {
+	customViewAttributes
+	ArchivedAt                  *string `json:"archivedAt"`
+	Creator                     *ref    `json:"creator"`
+	SlugID                      string  `json:"slugId"`
+	FilterTimezone              *string `json:"filterTimezone"`
+	OrganizationViewPreferences *ref    `json:"organizationViewPreferences"`
+}
+
 type customViewDataSourceModel struct {
 	ID          types.String `tfsdk:"id"`
 	Name        types.String `tfsdk:"name"`
@@ -54,14 +65,24 @@ type customViewDataSourceModel struct {
 	TeamID      types.String `tfsdk:"team_id"`
 	OwnerID     types.String `tfsdk:"owner_id"`
 
-	FilterJSON           jsontypes.Normalized `tfsdk:"filter_json"`
-	ProjectFilterJSON    jsontypes.Normalized `tfsdk:"project_filter_json"`
-	InitiativeFilterJSON jsontypes.Normalized `tfsdk:"initiative_filter_json"`
-	FeedItemFilterJSON   jsontypes.Normalized `tfsdk:"feed_item_filter_json"`
+	FilterJSON                    jsontypes.Normalized `tfsdk:"filter_json"`
+	ProjectFilterJSON             jsontypes.Normalized `tfsdk:"project_filter_json"`
+	InitiativeFilterJSON          jsontypes.Normalized `tfsdk:"initiative_filter_json"`
+	FeedItemFilterJSON            jsontypes.Normalized `tfsdk:"feed_item_filter_json"`
+	ArchivedAt                    types.String         `tfsdk:"archived_at"`
+	CreatorID                     types.String         `tfsdk:"creator_id"`
+	SlugID                        types.String         `tfsdk:"slug_id"`
+	FilterTimezone                types.String         `tfsdk:"filter_timezone"`
+	OrganizationViewPreferencesID types.String         `tfsdk:"organization_view_preferences_id"`
 }
 
-func (m *customViewDataSourceModel) fill(a *customViewAttributes) {
+func (m *customViewDataSourceModel) fill(a *customViewDataSourceAttributes) {
 	m.ID = types.StringValue(a.ID)
+	m.ArchivedAt = types.StringPointerValue(a.ArchivedAt)
+	m.CreatorID = refID(a.Creator)
+	m.SlugID = types.StringValue(a.SlugID)
+	m.FilterTimezone = types.StringPointerValue(a.FilterTimezone)
+	m.OrganizationViewPreferencesID = refID(a.OrganizationViewPreferences)
 	m.Name = types.StringValue(a.Name)
 	m.Description = types.StringPointerValue(a.Description)
 	m.Icon = types.StringPointerValue(a.Icon)
@@ -83,9 +104,12 @@ func readCustomView(ctx context.Context, c *client.Client, m *customViewDataSour
 		if err := e.read(ctx, c, m.ID.ValueString(), &raw); err != nil {
 			return err
 		}
-		var a customViewAttributes
+		var a customViewDataSourceAttributes
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return err
+		}
+		if a.ID != m.ID.ValueString() || !matchesLookup(a.Team, a.Name, m.TeamID, m.Name) {
+			return fmt.Errorf("the Linear API returned a different custom view")
 		}
 		m.fill(&a)
 		return nil
@@ -95,37 +119,43 @@ func readCustomView(ctx context.Context, c *client.Client, m *customViewDataSour
 		return fmt.Errorf("set either id or name")
 	}
 
-	// CustomViewFilter has no name comparator worth relying on, so the match
-	// happens here over the full list. Workspaces have tens of views, not
-	// thousands, and the connection helper pages through all of them.
-	var views []customViewAttributes
-	if err := connection(ctx, c, "customViews", "", "", customViewDataSourceFields, nil, &views); err != nil {
+	var matches []customViewDataSourceAttributes
+	if err := connection(ctx, c, "customViews", "$filter: CustomViewFilter", "filter: $filter",
+		customViewDataSourceFields, map[string]any{"filter": lookupFilter(m.TeamID, m.Name)}, &matches); err != nil {
 		return err
-	}
-	var matches []customViewAttributes
-	for _, v := range views {
-		if v.Name == m.Name.ValueString() {
-			matches = append(matches, v)
-		}
 	}
 	switch len(matches) {
 	case 0:
 		return fmt.Errorf("no custom view named %q", m.Name.ValueString())
 	case 1:
+		if matches[0].ID == "" || !matchesLookup(matches[0].Team, matches[0].Name, m.TeamID, m.Name) {
+			return fmt.Errorf("the Linear API returned a different custom view")
+		}
 		m.fill(&matches[0])
 		return nil
 	default:
-		return fmt.Errorf("%d custom views are named %q — look it up by id instead", len(matches), m.Name.ValueString())
+		return fmt.Errorf("%d custom views are named %q — narrow the lookup with team_id or use id", len(matches), m.Name.ValueString())
 	}
 }
 
 type customViewsDataSourceModel struct {
-	Views []customViewDataSourceModel `tfsdk:"custom_views"`
+	TeamID          types.String                `tfsdk:"team_id"`
+	ModelName       types.String                `tfsdk:"model_name"`
+	Shared          types.Bool                  `tfsdk:"shared"`
+	IncludeArchived types.Bool                  `tfsdk:"include_archived"`
+	Views           []customViewDataSourceModel `tfsdk:"custom_views"`
 }
 
 func readCustomViews(ctx context.Context, c *client.Client, m *customViewsDataSourceModel) error {
-	var views []customViewAttributes
-	if err := connection(ctx, c, "customViews", "", "", customViewDataSourceFields, nil, &views); err != nil {
+	var views []customViewDataSourceAttributes
+	filter := lookupFilter(m.TeamID, types.StringNull())
+	if m.ModelName.ValueString() != "" {
+		filter["modelName"] = map[string]any{"eq": m.ModelName.ValueString()}
+	}
+	if !m.Shared.IsNull() {
+		filter["shared"] = map[string]any{"eq": m.Shared.ValueBool()}
+	}
+	if err := filteredConnection(ctx, c, "customViews", customViewDataSourceFields, "CustomViewFilter", filter, m.IncludeArchived.ValueBool(), &views); err != nil {
 		return err
 	}
 	m.Views = make([]customViewDataSourceModel, 0, len(views))
@@ -147,6 +177,11 @@ func customViewDataSourceAttributeSchema(computedOnly bool) map[string]schema.At
 	}
 
 	attrs := map[string]schema.Attribute{
+		"archived_at":                      schema.StringAttribute{MarkdownDescription: "When this record was archived, if applicable.", Computed: true},
+		"creator_id":                       schema.StringAttribute{MarkdownDescription: "UUID of the user who created the record.", Computed: true},
+		"slug_id":                          schema.StringAttribute{MarkdownDescription: "Short identifier used in Linear URLs.", Computed: true},
+		"filter_timezone":                  schema.StringAttribute{MarkdownDescription: "Timezone used to evaluate date filters.", Computed: true},
+		"organization_view_preferences_id": schema.StringAttribute{MarkdownDescription: "UUID of the shared view preferences, if set.", Computed: true},
 		"id": schema.StringAttribute{
 			MarkdownDescription: "UUID of the view.",
 			Computed:            true,
@@ -190,6 +225,10 @@ func customViewDataSourceAttributeSchema(computedOnly bool) map[string]schema.At
 	}
 
 	if !computedOnly {
+		attrs["team_id"] = schema.StringAttribute{
+			MarkdownDescription: "UUID of the team that owns the view. Set this to narrow a lookup by `name`.",
+			Optional:            true, Computed: true,
+		}
 		attrs["id"] = schema.StringAttribute{
 			MarkdownDescription: "UUID of the view. Set either this or `name`.",
 			Optional:            true,
@@ -197,7 +236,7 @@ func customViewDataSourceAttributeSchema(computedOnly bool) map[string]schema.At
 		}
 		attrs["name"] = schema.StringAttribute{
 			MarkdownDescription: "Name of the view. Set either this or `id`. Ambiguous when several views share " +
-				"a name — look those up by id.",
+				"a name. Narrow the lookup with `team_id` or use `id`.",
 			Optional: true,
 			Computed: true,
 		}
@@ -216,8 +255,12 @@ func customViewDataSourceSchema() schema.Schema {
 
 func customViewsDataSourceSchema() schema.Schema {
 	return schema.Schema{
-		MarkdownDescription: "Lists every Linear custom view the API key can see.",
+		MarkdownDescription: "Lists accessible personal and shared custom views. Linear excludes views scoped to a specific project or initiative. Use `linear_custom_view` by UUID for these.",
 		Attributes: map[string]schema.Attribute{
+			"include_archived": includeArchivedAttribute(),
+			"team_id":          schema.StringAttribute{Optional: true, MarkdownDescription: "Only return views owned by this team."},
+			"model_name":       schema.StringAttribute{Optional: true, MarkdownDescription: "Only return views for this model, e.g. `Issue` or `Project`."},
+			"shared":           schema.BoolAttribute{Optional: true, MarkdownDescription: "Only return shared views when true, or unshared views when false."},
 			"custom_views": schema.ListNestedAttribute{
 				MarkdownDescription: "The views, as Linear returns them.",
 				Computed:            true,
@@ -225,6 +268,46 @@ func customViewsDataSourceSchema() schema.Schema {
 					Attributes: customViewDataSourceAttributeSchema(true),
 				},
 			},
+		},
+	}
+}
+
+type viewSubscriptionStatus struct {
+	CustomViewID   types.String `tfsdk:"custom_view_id"`
+	HasSubscribers types.Bool   `tfsdk:"has_subscribers"`
+}
+
+// NewCustomViewSubscriptionStatusDataSource returns the linear_custom_view_subscription_status data source.
+func NewCustomViewSubscriptionStatusDataSource() datasource.DataSource {
+	return &standardDataSource{
+		typeName: "custom_view_subscription_status",
+		kind:     "custom view subscription status",
+		schema: func() schema.Schema {
+			return schema.Schema{
+				MarkdownDescription: "Checks for active notification subscribers other than the authenticated user. Useful before replacing or deleting a shared view. No subscriber identities are requested.",
+				Attributes: map[string]schema.Attribute{
+					"custom_view_id":  schema.StringAttribute{Required: true, MarkdownDescription: "UUID of the custom view."},
+					"has_subscribers": schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether other users subscribe to this view."},
+				},
+			}
+		},
+		newModel: func() any { return &viewSubscriptionStatus{} },
+		read: func(ctx context.Context, c *client.Client, model any) error {
+			m := model.(*viewSubscriptionStatus)
+			if m.CustomViewID.ValueString() == "" {
+				return fmt.Errorf("provide a custom view UUID")
+			}
+			var payload struct {
+				HasSubscribers *bool `json:"hasSubscribers"`
+			}
+			if err := (entity{name: "customViewHasSubscribers", fields: "hasSubscribers"}).read(ctx, c, m.CustomViewID.ValueString(), &payload); err != nil {
+				return err
+			}
+			if payload.HasSubscribers == nil {
+				return fmt.Errorf("the Linear API omitted the subscription status")
+			}
+			m.HasSubscribers = types.BoolPointerValue(payload.HasSubscribers)
+			return nil
 		},
 	}
 }

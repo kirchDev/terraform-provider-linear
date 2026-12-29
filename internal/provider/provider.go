@@ -171,9 +171,11 @@ func (p *LinearProvider) DataSources(_ context.Context) []func() datasource.Data
 
 		NewTeamDataSource,
 		NewTeamsDataSource,
+		NewAdministrableTeamsDataSource,
 
 		NewUserDataSource,
 		NewUsersDataSource,
+		NewViewerDataSource,
 
 		NewWorkflowStateDataSource,
 		NewWorkflowStatesDataSource,
@@ -183,6 +185,7 @@ func (p *LinearProvider) DataSources(_ context.Context) []func() datasource.Data
 
 		NewCustomViewDataSource,
 		NewCustomViewsDataSource,
+		NewCustomViewSubscriptionStatusDataSource,
 
 		NewTemplateDataSource,
 	}

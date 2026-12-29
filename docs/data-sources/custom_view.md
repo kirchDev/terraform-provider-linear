@@ -33,18 +33,23 @@ output "filter" {
 ### Optional
 
 - `id` (String) UUID of the view. Set either this or `name`.
-- `name` (String) Name of the view. Set either this or `id`. Ambiguous when several views share a name — look those up by id.
+- `name` (String) Name of the view. Set either this or `id`. Ambiguous when several views share a name. Narrow the lookup with `team_id` or use `id`.
+- `team_id` (String) UUID of the team that owns the view. Set this to narrow a lookup by `name`.
 
 ### Read-Only
 
+- `archived_at` (String) When this record was archived, if applicable.
 - `color` (String) Colour of the view icon as a hex string.
+- `creator_id` (String) UUID of the user who created the record.
 - `description` (String) Description of the view.
 - `feed_item_filter_json` (String) Feed item filter as Linear stores it, normalised.
 - `filter_json` (String) Issue filter as Linear stores it, normalised.
+- `filter_timezone` (String) Timezone used to evaluate date filters.
 - `icon` (String) Icon of the view.
 - `initiative_filter_json` (String) Initiative filter as Linear stores it, normalised.
 - `model_name` (String) What the view lists — `Issue`, `Project`, `Initiative` or `FeedItem`.
+- `organization_view_preferences_id` (String) UUID of the shared view preferences, if set.
 - `owner_id` (String) UUID of the user who owns the view.
 - `project_filter_json` (String) Project filter as Linear stores it, normalised.
 - `shared` (Boolean) Whether the view is visible to the whole workspace.
-- `team_id` (String) UUID of the team the view is scoped to, null for a workspace-wide view.
+- `slug_id` (String) Short identifier used in Linear URLs.

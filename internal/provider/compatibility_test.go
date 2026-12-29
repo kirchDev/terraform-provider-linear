@@ -18,6 +18,25 @@ import (
 	"github.com/kirchDev/terraform-provider-linear/internal/client"
 )
 
+func TestPublicDocumentsHaveNoInternalSelections(t *testing.T) {
+	for field := range internalWorkspaceInputs {
+		if field == "customersEnabled" || field == "customersConfiguration" || field == "themeSettings" {
+			continue // Public for reading only.
+		}
+		if selects(organizationFields, field) {
+			t.Errorf("public organization query includes %s", field)
+		}
+	}
+	for _, field := range []string{"private", "joinByDefault", "slackNewIssue", "slackIssueComments", "slackIssueStatuses", "slackAutoCreateProjectChannel", "inheritSlackAutoCreateProjectChannel"} {
+		if selects(teamEntity.fields, field) || selects(teamDataSourceFields, field) {
+			t.Errorf("public team query includes %s", field)
+		}
+	}
+	if selects(integrationsSettingsEntity.fields, "slackIssueCreated") || strings.Contains(triageResponsibilityEntity.fields, "assignmentIndex") {
+		t.Error("removed or deprecated selections remain")
+	}
+}
+
 func TestCompatibilityReadUsesPublicFieldsByDefault(t *testing.T) {
 	var requests atomic.Int32
 	c := graphqlServer(t, func(req mockRequest) string {
