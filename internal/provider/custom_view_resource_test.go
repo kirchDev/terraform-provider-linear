@@ -297,3 +297,76 @@ func importCustomView(endpoint string) resource.TestStep {
 		ImportStatePersist: true,
 	}
 }
+
+func TestAccCustomViewCreateOnlyScope(t *testing.T) {
+	mock := newLinearMock()
+	srv := mock.server(t)
+	config := func(name, scope string) string {
+		return providerConfig(srv.URL) + fmt.Sprintf(`
+resource "linear_custom_view" "scoped" {
+  name = %q
+  filter_json = "{}"
+  %s
+}
+`, name, scope)
+	}
+	const address = "linear_custom_view.scoped"
+	const project = `project_id = "00000000-0000-4000-8000-000000000001"`
+	const initiative = `initiative_id = "00000000-0000-4000-8000-000000000002"`
+	replace := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionDestroyBeforeCreate)}}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("test", project)},
+			{Config: config("renamed", project), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate)}}},
+			{Config: config("renamed", initiative), ConfigPlanChecks: replace},
+			{Config: config("renamed", ""), ConfigPlanChecks: replace},
+		},
+	})
+	updates := mock.updateInputs("customView")
+	if len(updates) != 1 || len(updates[0]) != 1 || updates[0]["name"] != "renamed" {
+		t.Fatalf("unexpected scope update: %v", updates)
+	}
+}
+
+func TestAccCustomViewSwitchModel(t *testing.T) {
+	mock := newLinearMock()
+	srv := mock.server(t)
+	config := func(field string) string {
+		filter := ""
+		if field != "" {
+			filter = field + ` = "{}"`
+		}
+		return providerConfig(srv.URL) + importedView("Inbox", filter)
+	}
+	const address = "linear_custom_view.test"
+	step := func(field, model string) resource.TestStep {
+		return resource.TestStep{Config: config(field), Check: resource.TestCheckResourceAttr(address, "model_name", model)}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			step("project_filter_json", "Project"),
+			step("initiative_filter_json", "Initiative"),
+			step("feed_item_filter_json", "FeedItem"),
+			step("", "FeedItem"),
+			step("filter_json", "Issue"),
+			step("project_filter_json", "Project"),
+			step("filter_json", "Issue"),
+		},
+	})
+	updates := mock.updateInputs("customView")
+	if len(updates) != 5 {
+		t.Fatalf("expected five model switches, got %v", updates)
+	}
+	for i, field := range []string{"projectFilterData", "initiativeFilterData", "feedItemFilterData", "", "projectFilterData"} {
+		if field != "" {
+			if value, ok := updates[i][field]; !ok || value != nil {
+				t.Errorf("missing explicit null for %s in %v", field, updates[i])
+			}
+		}
+		if _, ok := updates[i]["filterData"]; ok {
+			t.Errorf("overwrote unchanged issue filter: %v", updates[i])
+		}
+	}
+}
