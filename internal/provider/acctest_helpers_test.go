@@ -589,6 +589,60 @@ func (m *linearMock) read(w http.ResponseWriter, name string, req mockRequest) {
 		m.writeData(w, map[string]any{name: map[string]any{"id": id, "integrationsSettings": settings}})
 		return
 	}
+	if name == "viewPreferenceFields" || name == "viewPreferenceFieldsForMerge" {
+		// The contract suite uses the actual SDK field list. Ordinary unit
+		// tests use a small fixture containing both composite fields.
+		var available []struct {
+			Name       string              `json:"name"`
+			Deprecated bool                `json:"deprecated"`
+			Type       preferenceFieldType `json:"type"`
+		}
+		if raw := os.Getenv("LINEAR_MOCK_PREFERENCE_FIELDS"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &available); err != nil {
+				m.writeError(w, "InvalidInput", "invalid preference test fixture")
+				return
+			}
+		}
+		fields := []map[string]any{}
+		if len(available) == 0 {
+			for _, key := range []string{"layout", "issueGrouping", "projectLabelGroupColumns", "initiativeLabelGroupColumns", "timelineZoomScale", "groupOrderingMode"} {
+				typ := preferenceFieldType{Kind: "SCALAR", Name: "String"}
+				switch key {
+				case "projectLabelGroupColumns":
+					typ = preferenceFieldType{Kind: "OBJECT", Name: "ViewPreferencesProjectLabelGroupColumn"}
+				case "initiativeLabelGroupColumns":
+					typ = preferenceFieldType{Kind: "OBJECT", Name: "ViewPreferencesInitiativeLabelGroupColumn"}
+				}
+				fields = append(fields, map[string]any{"name": key, "type": typ})
+			}
+		}
+		for _, field := range available {
+			if !field.Deprecated || req.Variables["includeDeprecated"] == true {
+				fields = append(fields, map[string]any{"name": field.Name, "type": field.Type})
+			}
+		}
+		m.writeData(w, map[string]any{"__type": map[string]any{"fields": fields}})
+		return
+	}
+	if name == "managedViewPreferences" || name == "viewPreferencesForLookup" || name == "viewPreferencesForMerge" {
+		id, _ := req.Variables["id"].(string)
+		var preferences map[string]any
+		for _, record := range m.entities["viewPreferences"] {
+			if record["customViewId"] == id {
+				preferences = map[string]any{"id": record["id"], "type": record["type"], "viewType": record["viewType"]}
+				if selections := selectionBlocks(req.Query, "preferences"); len(selections) > 0 {
+					overrides, _ := record["preferences"].(map[string]any)
+					values := map[string]any{}
+					for _, field := range selectedFields(selections[0]) {
+						values[field.name] = overrides[field.name]
+					}
+					preferences["preferences"] = values
+				}
+			}
+		}
+		m.writeData(w, map[string]any{"customView": map[string]any{"id": id, "organizationViewPreferences": preferences}})
+		return
+	}
 	if m.readConnection(w, req) {
 		return
 	}

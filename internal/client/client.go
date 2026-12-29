@@ -24,7 +24,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -42,10 +41,6 @@ const DefaultEndpoint = "https://api.linear.app/graphql"
 
 // maxAttempts bounds the retry loop for 429 / 5xx responses.
 const maxAttempts = 6
-
-// entityNotFound is the extensions.type Linear reports for a missing entity —
-// the GraphQL equivalent of a 404, delivered inside an HTTP 200.
-const entityNotFound = "EntityNotFoundError"
 
 // rateLimitedType is the extensions.type Linear reports when the hourly request
 // budget is exhausted. It can arrive inside a 200 as well as alongside a 429.
@@ -110,16 +105,6 @@ func (c *Client) RequestsRemaining() (int64, bool) {
 		return 0, false
 	}
 	return v - 1, true
-}
-
-// NotFound reports whether err carries Linear's EntityNotFoundError, so a Read
-// can drop the resource from state instead of failing the plan.
-func NotFound(err error) bool {
-	var e *APIError
-	if errors.As(err, &e) {
-		return e.HasType(entityNotFound)
-	}
-	return false
 }
 
 // RejectedSelection reports whether this optional selection already failed
