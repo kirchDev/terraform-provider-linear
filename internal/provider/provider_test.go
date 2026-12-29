@@ -153,11 +153,13 @@ func TestResourceOptionalAttributesAreComputedUnlessWriteOnly(t *testing.T) {
 // was reported against (a team's icon, its default issue state) are absences,
 // not choices, and they are exactly what must not be listed.
 var nullIsASettingNotAnAbsence = map[string]string{
-	"linear_agent_skill.team_id":                   "a null teamId shares the skill workspace-wide",
-	"linear_custom_view.team_id":                   "a null teamId widens a team view to the workspace",
-	"linear_template.team_id":                      "a null teamId shares a team template across the workspace",
-	"linear_git_automation_state.state_id":         "a null stateId is how a rule overrides a default with no action",
-	"linear_git_automation_state.target_branch_id": "a null targetBranchId applies the rule to every branch",
+	"linear_team_pinned_resource.card_sort_order":      "a null cardSortOrder restores the ordinary sort order",
+	"linear_workspace_pinned_resource.card_sort_order": "a null cardSortOrder restores the ordinary sort order",
+	"linear_agent_skill.team_id":                       "a null teamId shares the skill workspace-wide",
+	"linear_custom_view.team_id":                       "a null teamId widens a team view to the workspace",
+	"linear_template.team_id":                          "a null teamId shares a team template across the workspace",
+	"linear_git_automation_state.state_id":             "a null stateId is how a rule overrides a default with no action",
+	"linear_git_automation_state.target_branch_id":     "a null targetBranchId applies the rule to every branch",
 	"linear_triage_responsibility.time_schedule_id": "a null timeScheduleId switches a rota back to a manual " +
 		"selection",
 	"linear_triage_responsibility.manual_user_ids": "a null manualSelection hands triage back to a rota",

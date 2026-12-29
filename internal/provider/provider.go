@@ -116,6 +116,10 @@ func (p *LinearProvider) Resources(_ context.Context) []func() resource.Resource
 	return []func() resource.Resource{
 		// Workspace configuration
 		NewWorkspaceSettingsResource,
+		NewTeamResourceSectionResource,
+		NewWorkspaceResourceSectionResource,
+		NewTeamPinnedResourceResource,
+		NewWorkspacePinnedResourceResource,
 
 		// Labels
 		NewWorkspaceLabelResource,
